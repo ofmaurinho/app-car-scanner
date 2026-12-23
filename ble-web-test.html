@@ -119,6 +119,13 @@
       .serial-actions { margin-top: 12px; }
       .serial-actions button { min-height: 46px; }
       .send-button { background: #91d6c1; color: #10211b; }
+      .command-actions { flex-wrap: wrap; }
+      .command-actions button { flex: 1 1 135px; }
+      .command-button { border: 1px solid var(--line); background: var(--panel-raised); color: var(--text); }
+      .read-button { border-color: #476948; color: var(--good); }
+      .result-card { margin-top: 11px; padding: 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+      .result-value { margin: 7px 0 0; color: var(--accent); font-size: 19px; font-weight: 900; overflow-wrap: anywhere; }
+      .command-result { margin-top: 15px; }
       .data-panel { min-width: 0; margin-top: 11px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
       .data-title { margin: 0; color: var(--muted); font-size: 10px; font-weight: 900; letter-spacing: 1px; }
       .data-output { min-height: 46px; max-height: 190px; margin: 8px 0 0; overflow: auto; color: var(--text); font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
@@ -207,7 +214,24 @@
         </div>
         <div class="actions serial-actions">
           <button class="secondary" id="notifications-button" type="button" disabled>Ativar notificações</button>
-          <button class="send-button" id="send-ati-button" type="button" disabled>Enviar ATI\r</button>
+        </div>
+        <div class="actions serial-actions command-actions">
+          <button class="command-button" id="ate0-button" type="button" disabled>Executar ATE0</button>
+          <button class="read-button" id="read-rpm-button" type="button" disabled>Ler RPM</button>
+          <button class="read-button" id="read-map-button" type="button" disabled>Ler MAP</button>
+        </div>
+        <article class="result-card" aria-live="polite">
+          <h3 class="data-title">RESULTADO INTERPRETADO</h3>
+          <p class="result-value" id="obd-value">Nenhum parâmetro lido.</p>
+          <p class="serial-note" id="obd-result-status">Execute uma leitura manual para obter uma resposta.</p>
+        </article>
+        <div class="data-panel command-result">
+          <h3 class="data-title">ÚLTIMA RESPOSTA · TEXTO SEM ECO</h3>
+          <pre class="data-output" id="command-response">Nenhuma transação concluída.</pre>
+        </div>
+        <div class="data-panel">
+          <h3 class="data-title">ÚLTIMA RESPOSTA · HEXADECIMAL</h3>
+          <pre class="data-output" id="command-response-hex">Nenhuma transação concluída.</pre>
         </div>
         <div class="data-panel">
           <h3 class="data-title">DADOS RECEBIDOS · TEXTO</h3>
@@ -217,7 +241,7 @@
           <h3 class="data-title">DADOS RECEBIDOS · HEXADECIMAL</h3>
           <pre class="data-output" id="received-hex">Nenhum dado recebido.</pre>
         </div>
-        <p class="serial-note">O botão envia apenas o comando fixo ATI seguido de CR pela FFF1. Nenhum PID, comando de leitura do motor ou dado é enviado à FFF2.</p>
+        <p class="serial-note">Os botões enviam somente ATE0, 010C e 010B pela FFF1. As respostas são coletadas até o prompt `&gt;`; o eco do comando é removido antes da interpretação. Não há comandos livres nem loop automático. FFF2 nunca é usada.</p>
       </section>
 
       <section class="error-panel hidden" id="error-panel" role="alert" aria-live="assertive">
@@ -227,7 +251,7 @@
       </section>
 
       <aside class="notice">
-        <strong>Teste serial limitado.</strong> O único envio disponível é `ATI` seguido de CR pela FFF1. Esta página não lê valores de características nem envia comandos OBD-II ou parâmetros do motor. A FFF2 é apenas identificada e nunca recebe escrita. O Bluefy pode limitar o acesso GATT aos serviços autorizados na solicitação Bluetooth.
+        <strong>Leitura OBD-II controlada.</strong> Os únicos comandos disponíveis são ATE0, 010C e 010B, acionados manualmente. RPM e MAP são consultas de leitura; esta página não disponibiliza escrita de parâmetros do veículo nem comandos livres. A FFF2 nunca é usada.
       </aside>
 
       <p class="footer">A API Web Bluetooth precisa ser suportada pelo Bluefy e executada em um contexto seguro. Esta página não envia dados a um servidor.</p>
@@ -256,19 +280,29 @@
       const sendState = document.getElementById('send-state');
       const receiveState = document.getElementById('receive-state');
       const notificationsButton = document.getElementById('notifications-button');
-      const sendAtiButton = document.getElementById('send-ati-button');
+      const ate0Button = document.getElementById('ate0-button');
+      const readRpmButton = document.getElementById('read-rpm-button');
+      const readMapButton = document.getElementById('read-map-button');
       const receivedText = document.getElementById('received-text');
       const receivedHex = document.getElementById('received-hex');
+      const obdValue = document.getElementById('obd-value');
+      const obdResultStatus = document.getElementById('obd-result-status');
+      const commandResponse = document.getElementById('command-response');
+      const commandResponseHex = document.getElementById('command-response-hex');
 
       let selectedDevice = null;
       let isBusy = false;
       let isSending = false;
       let isChangingNotifications = false;
+      let pendingTransaction = null;
+      let transactionSequence = 0;
       let elmService = null;
       let fff1Characteristic = null;
       let fff2Characteristic = null;
       let notificationsStarted = false;
       let notificationHandler = null;
+      const ELM_PROMPT_TIMEOUT_MS = 8_000;
+      const ELM_CARRIAGE_RETURN = String.fromCharCode(13);
 
       function setState(label, tone = '') {
         connectionState.textContent = label;
@@ -292,11 +326,16 @@
 
       function updateSerialControls() {
         const connected = Boolean(selectedDevice?.gatt?.connected && fff1Characteristic);
-        notificationsButton.disabled = !connected || isBusy || isChangingNotifications || !fff1Characteristic?.properties.notify;
+        notificationsButton.disabled = !connected || isBusy || isSending || isChangingNotifications || Boolean(pendingTransaction)
+          || !fff1Characteristic?.properties.notify;
         notificationsButton.textContent = notificationsStarted ? 'Interromper notificações' : 'Ativar notificações';
-        sendAtiButton.disabled = !connected || !notificationsStarted || isBusy || isSending || isChangingNotifications
+        const commandDisabled = !connected || !notificationsStarted || isBusy || isSending || isChangingNotifications
+          || Boolean(pendingTransaction)
           || !(fff1Characteristic?.properties.write || fff1Characteristic?.properties.writeWithoutResponse);
-        disconnectButton.disabled = !selectedDevice?.gatt?.connected || isBusy || isSending || isChangingNotifications;
+        ate0Button.disabled = commandDisabled;
+        readRpmButton.disabled = commandDisabled;
+        readMapButton.disabled = commandDisabled;
+        disconnectButton.disabled = !selectedDevice?.gatt?.connected || isBusy || isChangingNotifications;
       }
 
       function clearError() {
@@ -389,6 +428,7 @@
       }
 
       function clearSerialState() {
+        cancelPendingTransaction('Conexão encerrada antes do prompt do ELM327.');
         if (fff1Characteristic && notificationHandler) {
           fff1Characteristic.removeEventListener('characteristicvaluechanged', notificationHandler);
         }
@@ -424,7 +464,201 @@
         receivedText.textContent += text;
         receivedHex.textContent += `${hex}${hex ? '  ' : ''}`;
         receiveState.textContent = `Recebidos ${bytes.length} byte(s) de FFF1`;
-        setSerialStatus('Notificações ativas · dados recebidos', 'good');
+        feedPendingTransaction(text);
+        if (!pendingTransaction) setSerialStatus('Notificações ativas · dados recebidos', 'good');
+      }
+
+      function createTransaction(command, kind) {
+        if (pendingTransaction) {
+          throw new Error('Já existe um comando aguardando o prompt do ELM327. Aguarde a resposta ou desconecte para cancelar.');
+        }
+
+        let resolveResponse;
+        let rejectResponse;
+        const response = new Promise((resolve, reject) => {
+          resolveResponse = resolve;
+          rejectResponse = reject;
+        });
+        const transaction = {
+          id: ++transactionSequence,
+          command,
+          kind,
+          raw: '',
+          response,
+          resolve: resolveResponse,
+          reject: rejectResponse,
+          timeoutId: null,
+        };
+        transaction.timeoutId = setTimeout(() => {
+          if (pendingTransaction !== transaction) return;
+          pendingTransaction = null;
+          transaction.reject(new Error(`Timeout: o ELM327 não retornou o prompt > em ${ELM_PROMPT_TIMEOUT_MS / 1000} segundos.`));
+          receiveState.textContent = 'Tempo limite aguardando o prompt >';
+          updateSerialControls();
+        }, ELM_PROMPT_TIMEOUT_MS);
+        pendingTransaction = transaction;
+        updateSerialControls();
+        return transaction;
+      }
+
+      function feedPendingTransaction(text) {
+        const transaction = pendingTransaction;
+        if (!transaction) return;
+
+        transaction.raw += text;
+        const promptIndex = transaction.raw.indexOf('>');
+        if (promptIndex < 0) {
+          receiveState.textContent = `Resposta parcial de ${transaction.command} · aguardando prompt >`;
+          return;
+        }
+
+        const completeResponse = transaction.raw.slice(0, promptIndex);
+        pendingTransaction = null;
+        clearTimeout(transaction.timeoutId);
+        receiveState.textContent = `Resposta completa de ${transaction.command} · prompt recebido`;
+        transaction.resolve(completeResponse);
+        updateSerialControls();
+      }
+
+      function cancelPendingTransaction(reason) {
+        const transaction = pendingTransaction;
+        if (!transaction) return;
+        pendingTransaction = null;
+        clearTimeout(transaction.timeoutId);
+        transaction.reject(new Error(reason));
+        updateSerialControls();
+      }
+
+      function removeCommandEcho(rawResponse, command) {
+        const normalizedCommand = command.trim().toUpperCase().replaceAll(' ', '').replaceAll('\t', '');
+        return rawResponse
+          .replaceAll('>', '')
+          .replace(/\r/g, '\n')
+          .split('\n')
+          .map((line) => line.trim())
+          .filter((line) => line && line.toUpperCase().replaceAll(' ', '').replaceAll('\t', '') !== normalizedCommand)
+          .join('\n')
+          .trim();
+      }
+
+      function toHex(text) {
+        return Array.from(new TextEncoder().encode(text), (byte) => byte.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+      }
+
+      function checkElmError(response) {
+        const normalized = response.trim().toUpperCase();
+        if (/\bNO\s+DATA\b/.test(normalized)) throw new Error('O ELM327 respondeu NO DATA. O veículo pode não fornecer esse PID neste estado.');
+        if (/\bUNABLE\s+TO\s+CONNECT\b/.test(normalized)) throw new Error('O ELM327 respondeu UNABLE TO CONNECT. Verifique a ignição, o adaptador e a ligação ao veículo.');
+        if (normalized.split(/[\s\r\n]+/).includes('?')) throw new Error('O ELM327 respondeu ?. O adaptador não reconheceu o comando ou o protocolo atual.');
+      }
+
+      function findObdBytes(response, pid, byteCount) {
+        const tokens = response.toUpperCase().split(/[^0-9A-F]+/).filter(Boolean);
+        for (let index = 0; index <= tokens.length - byteCount - 2; index += 1) {
+          if (tokens[index] !== '41' || tokens[index + 1] !== pid) continue;
+          const bytes = tokens.slice(index + 2, index + 2 + byteCount).map((token) => Number.parseInt(token, 16));
+          if (bytes.length === byteCount) return bytes;
+        }
+        return null;
+      }
+
+      function interpretObdResponse(kind, response) {
+        checkElmError(response);
+        if (kind === 'ate0') {
+          return response.toUpperCase().split(/[\s\r\n]+/).includes('OK')
+            ? 'Eco desativado (ATE0 confirmado).'
+            : 'ATE0 concluído; resposta sem confirmação OK.';
+        }
+        if (kind === 'rpm') {
+          const bytes = findObdBytes(response, '0C', 2);
+          if (!bytes) throw new Error('Resposta sem o padrão OBD-II 41 0C A B esperado para RPM.');
+          const rpm = ((bytes[0] * 256) + bytes[1]) / 4;
+          return `${rpm.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} rpm`;
+        }
+        if (kind === 'map') {
+          const bytes = findObdBytes(response, '0B', 1);
+          if (!bytes) throw new Error('Resposta sem o padrão OBD-II 41 0B A esperado para MAP.');
+          return `${bytes[0]} kPa`;
+        }
+        throw new Error('Tipo de transação OBD-II não permitido.');
+      }
+
+      function renderCommandResponse(command, response) {
+        commandResponse.textContent = response || '(resposta vazia após remover o eco do comando)';
+        commandResponseHex.textContent = toHex(response) || '(sem bytes de resposta após remover o eco)';
+        obdResultStatus.textContent = `Transação ${command} concluída no prompt do ELM327.`;
+      }
+
+      async function runFixedCommand(kind) {
+        const commandByKind = Object.freeze({ ate0: 'ATE0', rpm: '010C', map: '010B' });
+        const command = commandByKind[kind];
+        if (!command) return;
+        if (pendingTransaction || isSending) {
+          showError('Transação em andamento', new Error('Aguarde o prompt > da transação atual antes de iniciar outro comando.'));
+          return;
+        }
+        if (!fff1Characteristic || !selectedDevice?.gatt?.connected || !notificationsStarted) {
+          showError('Conexão serial não pronta', new Error('Conecte-se ao adaptador e mantenha as notificações de FFF1 ativas.'));
+          return;
+        }
+
+        const transaction = createTransaction(command, kind);
+        const responsePromise = transaction.response;
+        responsePromise.catch(() => undefined);
+        const bytes = new TextEncoder().encode(`${command}${ELM_CARRIAGE_RETURN}`);
+        const hex = toHex(`${command}${ELM_CARRIAGE_RETURN}`);
+        isSending = true;
+        sendState.textContent = `Enviando ${command} + CR pela FFF1…`;
+        receiveState.textContent = `Aguardando resposta completa de ${command} até o prompt >`;
+        obdValue.textContent = kind === 'rpm' ? 'Lendo RPM…' : kind === 'map' ? 'Lendo MAP…' : 'Desativando eco…';
+        obdResultStatus.textContent = `TX ${hex} · transação pendente`;
+        commandResponse.textContent = 'Aguardando resposta sem eco…';
+        commandResponseHex.textContent = 'Aguardando hexadecimal da resposta…';
+        setSerialStatus(`Transação pendente · ${command}`, 'good');
+        updateSerialControls();
+        clearError();
+
+        try {
+          let writePromise;
+          if (fff1Characteristic.properties.write && typeof fff1Characteristic.writeValueWithResponse === 'function') {
+            writePromise = fff1Characteristic.writeValueWithResponse(bytes);
+          } else if (fff1Characteristic.properties.writeWithoutResponse && typeof fff1Characteristic.writeValueWithoutResponse === 'function') {
+            writePromise = fff1Characteristic.writeValueWithoutResponse(bytes);
+          } else {
+            throw new Error('FFF1 não oferece uma API de escrita compatível com as propriedades anunciadas.');
+          }
+          await Promise.race([writePromise, responsePromise.then(() => undefined)]);
+          sendState.textContent = `${command} + CR enviado · aguardando prompt >`;
+          const rawResponse = await responsePromise;
+          const response = removeCommandEcho(rawResponse, command);
+          renderCommandResponse(command, response);
+          const interpreted = interpretObdResponse(kind, response);
+          obdValue.textContent = interpreted;
+          obdResultStatus.textContent = `${command} concluído · eco removido · prompt recebido`;
+          sendState.textContent = `${command} + CR enviado com resposta de escrita · ${hex}`;
+          setSerialStatus(`${kind === 'ate0' ? 'Eco desativado' : 'Resposta OBD-II interpretada'} · ${command}`, 'good');
+        } catch (error) {
+          if (pendingTransaction === transaction) cancelPendingTransaction(`A escrita de ${command} falhou.`);
+          const partialResponse = removeCommandEcho(transaction.raw, command);
+          if (partialResponse) {
+            renderCommandResponse(command, partialResponse);
+          } else {
+            commandResponse.textContent = '(nenhum dado de resposta recebido)';
+            commandResponseHex.textContent = '(nenhum byte de resposta recebido)';
+          }
+          obdValue.textContent = error.message || 'Falha na transação.';
+          obdResultStatus.textContent = `${command} não pôde ser concluído.`;
+          sendState.textContent = error.message?.startsWith('Timeout:') ? 'Timeout aguardando prompt >' : `Falha em ${command} + CR`;
+          showError(`Falha na transação ${command}`, error);
+          setSerialStatus(`Transação ${command} falhou`, 'bad');
+        } finally {
+          if (pendingTransaction === transaction) {
+            pendingTransaction = null;
+            clearTimeout(transaction.timeoutId);
+          }
+          isSending = false;
+          updateSerialControls();
+        }
       }
 
       async function enableNotifications() {
@@ -468,41 +702,6 @@
           setSerialStatus('Falha nas notificações', 'bad');
         } finally {
           isChangingNotifications = false;
-          updateSerialControls();
-        }
-      }
-
-      async function sendAti() {
-        if (!fff1Characteristic || !selectedDevice?.gatt?.connected || !notificationsStarted) {
-          showError('FFF1 não está pronta', new Error('Conecte o adaptador e ative as notificações de FFF1 antes de enviar ATI.'));
-          return;
-        }
-
-        const bytes = new TextEncoder().encode('ATI\r');
-        const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0').toUpperCase()).join(' ');
-        isSending = true;
-        sendState.textContent = 'Enviando ATI\\r…';
-        setSerialStatus('Enviando ATI pela FFF1');
-        updateSerialControls();
-        clearError();
-
-        try {
-          if (fff1Characteristic.properties.write && typeof fff1Characteristic.writeValueWithResponse === 'function') {
-            await fff1Characteristic.writeValueWithResponse(bytes);
-            sendState.textContent = `ATI\\r enviado com resposta de escrita · ${hex}`;
-          } else if (fff1Characteristic.properties.writeWithoutResponse && typeof fff1Characteristic.writeValueWithoutResponse === 'function') {
-            await fff1Characteristic.writeValueWithoutResponse(bytes);
-            sendState.textContent = `ATI\\r enviado sem resposta de escrita · ${hex}`;
-          } else {
-            throw new Error('Bluefy não oferece a API de escrita compatível com as propriedades anunciadas por FFF1.');
-          }
-          setSerialStatus('Comando enviado · aguardando resposta serial', 'good');
-        } catch (error) {
-          sendState.textContent = 'Falha ao enviar ATI\\r';
-          showError('Falha na escrita de FFF1', error);
-          setSerialStatus('Falha no envio', 'bad');
-        } finally {
-          isSending = false;
           updateSerialControls();
         }
       }
@@ -639,10 +838,11 @@
 
       async function disconnectDevice() {
         clearError();
-        if (isBusy || isSending || isChangingNotifications) {
+        if (isBusy || isChangingNotifications) {
           showError('Operação serial em andamento', new Error('Aguarde a escrita ou a alteração de notificações terminar antes de desconectar.'));
           return;
         }
+        if (pendingTransaction) cancelPendingTransaction('Transação cancelada porque o usuário desconectou o adaptador.');
         if (!selectedDevice?.gatt?.connected) {
           setState('Desconectado');
           setBusy(false);
@@ -671,13 +871,19 @@
         if (!isBusy) void findAndConnect();
       });
       disconnectButton.addEventListener('click', () => {
-        if (!isBusy && !isSending && !isChangingNotifications) void disconnectDevice();
+        if (!isBusy && !isChangingNotifications) void disconnectDevice();
       });
       notificationsButton.addEventListener('click', () => {
-        if (!isBusy && !isSending && !isChangingNotifications) void enableNotifications();
+        if (!isBusy && !isSending && !isChangingNotifications && !pendingTransaction) void enableNotifications();
       });
-      sendAtiButton.addEventListener('click', () => {
-        if (!isBusy && !isSending && !isChangingNotifications) void sendAti();
+      ate0Button.addEventListener('click', () => {
+        if (!isBusy && !isSending && !isChangingNotifications) void runFixedCommand('ate0');
+      });
+      readRpmButton.addEventListener('click', () => {
+        if (!isBusy && !isSending && !isChangingNotifications) void runFixedCommand('rpm');
+      });
+      readMapButton.addEventListener('click', () => {
+        if (!isBusy && !isSending && !isChangingNotifications) void runFixedCommand('map');
       });
     </script>
   </body>
