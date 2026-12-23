@@ -108,6 +108,21 @@
       .error-title { margin: 0 0 7px; font-size: 13px; font-weight: 900; }
       .error-message { margin: 0; color: #ffd1ca; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
       .error-details { margin-top: 9px; color: #c39b94; font: 10px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+      .serial-status { display: flex; align-items: flex-start; gap: 10px; padding: 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+      .serial-copy { min-width: 0; flex: 1; }
+      .serial-label { color: var(--muted); font-size: 10px; font-weight: 800; letter-spacing: 1px; }
+      .serial-value { margin-top: 4px; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
+      .serial-value.good { color: var(--good); }
+      .serial-value.bad { color: var(--danger); }
+      .serial-details { display: grid; gap: 6px; margin: 11px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+      .serial-details strong { color: var(--text); }
+      .serial-actions { margin-top: 12px; }
+      .serial-actions button { min-height: 46px; }
+      .send-button { background: #91d6c1; color: #10211b; }
+      .data-panel { min-width: 0; margin-top: 11px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+      .data-title { margin: 0; color: var(--muted); font-size: 10px; font-weight: 900; letter-spacing: 1px; }
+      .data-output { min-height: 46px; max-height: 190px; margin: 8px 0 0; overflow: auto; color: var(--text); font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+      .serial-note { margin: 9px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
       .hidden { display: none !important; }
       .footer { margin-top: 22px; color: var(--muted); text-align: center; font-size: 10px; line-height: 1.55; }
 
@@ -122,12 +137,12 @@
     <main>
       <header class="masthead">
         <span>GARAGE / BLE INSPECTOR</span>
-        <span class="edition">ETAPA 1</span>
+          <span class="edition">ETAPA 1.1</span>
       </header>
 
       <section class="hero" aria-labelledby="page-title">
         <h1 class="brand" id="page-title">UP<span>!</span></h1>
-        <p class="subtitle">TSI Monitor · descoberta GATT</p>
+        <p class="subtitle">TSI Monitor · descoberta GATT e teste serial</p>
         <div class="rule" aria-hidden="true"></div>
       </section>
 
@@ -172,6 +187,39 @@
         <div id="gatt-list"></div>
       </section>
 
+      <section aria-labelledby="serial-heading">
+        <div class="section-heading">
+          <h2 id="serial-heading">Teste serial do adaptador</h2>
+          <span class="count">FFF0 / FFF1</span>
+        </div>
+        <div class="serial-status" aria-live="polite">
+          <span class="status-dot" id="serial-dot"></span>
+          <div class="serial-copy">
+            <div class="serial-label">ESTADO SERIAL</div>
+            <div class="serial-value" id="serial-state">Aguardando FFF1</div>
+          </div>
+        </div>
+        <div class="serial-details">
+          <div><strong>FFF1:</strong> <span id="fff1-state">Ainda não localizada</span></div>
+          <div><strong>FFF2:</strong> <span id="fff2-state">Reservada para investigação; não utilizada</span></div>
+          <div><strong>Último envio:</strong> <span id="send-state">Nenhum</span></div>
+          <div><strong>Último recebimento:</strong> <span id="receive-state">Nenhum</span></div>
+        </div>
+        <div class="actions serial-actions">
+          <button class="secondary" id="notifications-button" type="button" disabled>Ativar notificações</button>
+          <button class="send-button" id="send-ati-button" type="button" disabled>Enviar ATI\r</button>
+        </div>
+        <div class="data-panel">
+          <h3 class="data-title">DADOS RECEBIDOS · TEXTO</h3>
+          <pre class="data-output" id="received-text">Nenhum dado recebido.</pre>
+        </div>
+        <div class="data-panel">
+          <h3 class="data-title">DADOS RECEBIDOS · HEXADECIMAL</h3>
+          <pre class="data-output" id="received-hex">Nenhum dado recebido.</pre>
+        </div>
+        <p class="serial-note">O botão envia apenas o comando fixo ATI seguido de CR pela FFF1. Nenhum PID, comando de leitura do motor ou dado é enviado à FFF2.</p>
+      </section>
+
       <section class="error-panel hidden" id="error-panel" role="alert" aria-live="assertive">
         <p class="error-title" id="error-title"></p>
         <p class="error-message" id="error-message"></p>
@@ -179,7 +227,7 @@
       </section>
 
       <aside class="notice">
-        <strong>Somente descoberta.</strong> Esta página não lê valores de características, não envia comandos OBD-II e não executa escrita. O Web Bluetooth pode bloquear serviços que não foram autorizados pelo navegador; como os UUIDs do adaptador são desconhecidos, um bloqueio será exibido como erro e não será contornado.
+        <strong>Teste serial limitado.</strong> O único envio disponível é `ATI` seguido de CR pela FFF1. Esta página não lê valores de características nem envia comandos OBD-II ou parâmetros do motor. A FFF2 é apenas identificada e nunca recebe escrita. O Bluefy pode limitar o acesso GATT aos serviços autorizados na solicitação Bluetooth.
       </aside>
 
       <p class="footer">A API Web Bluetooth precisa ser suportada pelo Bluefy e executada em um contexto seguro. Esta página não envia dados a um servidor.</p>
@@ -201,14 +249,31 @@
       const errorTitle = document.getElementById('error-title');
       const errorMessage = document.getElementById('error-message');
       const errorDetails = document.getElementById('error-details');
+      const serialDot = document.getElementById('serial-dot');
+      const serialState = document.getElementById('serial-state');
+      const fff1State = document.getElementById('fff1-state');
+      const fff2State = document.getElementById('fff2-state');
+      const sendState = document.getElementById('send-state');
+      const receiveState = document.getElementById('receive-state');
+      const notificationsButton = document.getElementById('notifications-button');
+      const sendAtiButton = document.getElementById('send-ati-button');
+      const receivedText = document.getElementById('received-text');
+      const receivedHex = document.getElementById('received-hex');
 
       let selectedDevice = null;
       let isBusy = false;
+      let isSending = false;
+      let isChangingNotifications = false;
+      let elmService = null;
+      let fff1Characteristic = null;
+      let fff2Characteristic = null;
+      let notificationsStarted = false;
+      let notificationHandler = null;
 
       function setState(label, tone = '') {
         connectionState.textContent = label;
         statusDot.className = `status-dot${tone ? ` ${tone}` : ''}`;
-        disconnectButton.disabled = !selectedDevice?.gatt?.connected;
+        disconnectButton.disabled = !selectedDevice?.gatt?.connected || isBusy || isSending || isChangingNotifications;
       }
 
       function setBusy(busy) {
@@ -216,6 +281,22 @@
         scanButton.disabled = busy || Boolean(selectedDevice?.gatt?.connected);
         disconnectButton.disabled = busy || !selectedDevice?.gatt?.connected;
         scanButton.textContent = busy ? 'Conectando e consultando…' : 'Procurar ELM327';
+        updateSerialControls();
+      }
+
+      function setSerialStatus(label, tone = '') {
+        serialState.textContent = label;
+        serialState.className = `serial-value${tone ? ` ${tone}` : ''}`;
+        serialDot.className = `status-dot${tone === 'good' ? ' connected' : tone === 'bad' ? ' error' : ''}`;
+      }
+
+      function updateSerialControls() {
+        const connected = Boolean(selectedDevice?.gatt?.connected && fff1Characteristic);
+        notificationsButton.disabled = !connected || isBusy || isChangingNotifications || !fff1Characteristic?.properties.notify;
+        notificationsButton.textContent = notificationsStarted ? 'Interromper notificações' : 'Ativar notificações';
+        sendAtiButton.disabled = !connected || !notificationsStarted || isBusy || isSending || isChangingNotifications
+          || !(fff1Characteristic?.properties.write || fff1Characteristic?.properties.writeWithoutResponse);
+        disconnectButton.disabled = !selectedDevice?.gatt?.connected || isBusy || isSending || isChangingNotifications;
       }
 
       function clearError() {
@@ -301,12 +382,138 @@
         gattList.append(card);
       }
 
+      function uuidMatches(uuid, shortUuid) {
+        const compactUuid = String(uuid).toLowerCase().replaceAll('-', '');
+        return compactUuid === shortUuid
+          || compactUuid === `0000${shortUuid}00001000800000805f9b34fb`;
+      }
+
+      function clearSerialState() {
+        if (fff1Characteristic && notificationHandler) {
+          fff1Characteristic.removeEventListener('characteristicvaluechanged', notificationHandler);
+        }
+        notificationHandler = null;
+        notificationsStarted = false;
+        elmService = null;
+        fff1Characteristic = null;
+        fff2Characteristic = null;
+        isSending = false;
+        isChangingNotifications = false;
+        fff1State.textContent = 'Ainda não localizada';
+        fff2State.textContent = 'Reservada para investigação; não utilizada';
+        sendState.textContent = 'Nenhum';
+        receiveState.textContent = 'Nenhum';
+        receivedText.textContent = 'Nenhum dado recebido.';
+        receivedHex.textContent = 'Nenhum dado recebido.';
+        setSerialStatus('Aguardando FFF1');
+        updateSerialControls();
+      }
+
+      function decodeNotification(event) {
+        const dataView = event.target?.value;
+        if (!dataView) {
+          receiveState.textContent = 'Evento sem valor de característica.';
+          return;
+        }
+
+        const bytes = new Uint8Array(dataView.buffer, dataView.byteOffset, dataView.byteLength);
+        const text = new TextDecoder('utf-8').decode(bytes);
+        const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+        if (receivedText.textContent === 'Nenhum dado recebido.') receivedText.textContent = '';
+        if (receivedHex.textContent === 'Nenhum dado recebido.') receivedHex.textContent = '';
+        receivedText.textContent += text;
+        receivedHex.textContent += `${hex}${hex ? '  ' : ''}`;
+        receiveState.textContent = `Recebidos ${bytes.length} byte(s) de FFF1`;
+        setSerialStatus('Notificações ativas · dados recebidos', 'good');
+      }
+
+      async function enableNotifications() {
+        if (!fff1Characteristic || !selectedDevice?.gatt?.connected) {
+          showError('FFF1 indisponível', new Error('Conecte-se ao dispositivo e localize a característica FFF1 antes de ativar notificações.'));
+          return;
+        }
+        if (!fff1Characteristic.properties.notify) {
+          showError('Notificações não suportadas', new Error('A característica FFF1 não anuncia a propriedade notify.'));
+          return;
+        }
+
+        isChangingNotifications = true;
+        updateSerialControls();
+        clearError();
+        try {
+          if (notificationsStarted) {
+            await fff1Characteristic.stopNotifications();
+            if (notificationHandler) {
+              fff1Characteristic.removeEventListener('characteristicvaluechanged', notificationHandler);
+              notificationHandler = null;
+            }
+            notificationsStarted = false;
+            receiveState.textContent = 'Notificações interrompidas pelo usuário';
+            setSerialStatus('Notificações interrompidas');
+          } else {
+            notificationHandler = decodeNotification;
+            fff1Characteristic.addEventListener('characteristicvaluechanged', notificationHandler);
+            await fff1Characteristic.startNotifications();
+            notificationsStarted = true;
+            receiveState.textContent = 'Aguardando dados de FFF1';
+            setSerialStatus('Notificações ativas · aguardando dados', 'good');
+          }
+        } catch (error) {
+          if (notificationHandler) {
+            fff1Characteristic.removeEventListener('characteristicvaluechanged', notificationHandler);
+            notificationHandler = null;
+          }
+          notificationsStarted = false;
+          showError('Falha ao alterar notificações de FFF1', error);
+          setSerialStatus('Falha nas notificações', 'bad');
+        } finally {
+          isChangingNotifications = false;
+          updateSerialControls();
+        }
+      }
+
+      async function sendAti() {
+        if (!fff1Characteristic || !selectedDevice?.gatt?.connected || !notificationsStarted) {
+          showError('FFF1 não está pronta', new Error('Conecte o adaptador e ative as notificações de FFF1 antes de enviar ATI.'));
+          return;
+        }
+
+        const bytes = new TextEncoder().encode('ATI\r');
+        const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+        isSending = true;
+        sendState.textContent = 'Enviando ATI\\r…';
+        setSerialStatus('Enviando ATI pela FFF1');
+        updateSerialControls();
+        clearError();
+
+        try {
+          if (fff1Characteristic.properties.write && typeof fff1Characteristic.writeValueWithResponse === 'function') {
+            await fff1Characteristic.writeValueWithResponse(bytes);
+            sendState.textContent = `ATI\\r enviado com resposta de escrita · ${hex}`;
+          } else if (fff1Characteristic.properties.writeWithoutResponse && typeof fff1Characteristic.writeValueWithoutResponse === 'function') {
+            await fff1Characteristic.writeValueWithoutResponse(bytes);
+            sendState.textContent = `ATI\\r enviado sem resposta de escrita · ${hex}`;
+          } else {
+            throw new Error('Bluefy não oferece a API de escrita compatível com as propriedades anunciadas por FFF1.');
+          }
+          setSerialStatus('Comando enviado · aguardando resposta serial', 'good');
+        } catch (error) {
+          sendState.textContent = 'Falha ao enviar ATI\\r';
+          showError('Falha na escrita de FFF1', error);
+          setSerialStatus('Falha no envio', 'bad');
+        } finally {
+          isSending = false;
+          updateSerialControls();
+        }
+      }
+
       function handleDisconnected() {
         setState('Desconectado inesperadamente', 'error');
         setBusy(false);
         if (selectedDevice) {
           selectedDevice.removeEventListener('gattserverdisconnected', handleDisconnected);
         }
+        clearSerialState();
         resetGatt();
       }
 
@@ -315,6 +522,7 @@
         gattEmpty.querySelector('.empty-copy').textContent = 'Aguarde a enumeração GATT solicitada ao adaptador.';
 
         const services = await server.getPrimaryServices();
+        const discovered = [];
         serviceCount.textContent = String(services.length).padStart(2, '0');
         gattList.replaceChildren();
 
@@ -322,7 +530,7 @@
           gattEmpty.querySelector('.empty-title').textContent = 'Nenhum serviço retornado';
           gattEmpty.querySelector('.empty-copy').textContent = 'O dispositivo conectou, mas o navegador não retornou serviços primários.';
           gattEmpty.classList.remove('hidden');
-          return;
+          return discovered;
         }
 
         gattEmpty.classList.add('hidden');
@@ -330,14 +538,17 @@
           try {
             const characteristics = await service.getCharacteristics();
             renderService(service, characteristics);
+            discovered.push({ service, characteristics });
           } catch (error) {
             const card = document.createElement('article');
             card.className = 'service-card';
             addText(card, 'h3', 'service-title', service.uuid);
             addText(card, 'p', 'error-message', `Não foi possível enumerar as características: ${error?.name ?? 'Erro'}: ${error?.message ?? String(error)}`);
             gattList.append(card);
+            discovered.push({ service, characteristics: [], error });
           }
         }
+        return discovered;
       }
 
       async function findAndConnect() {
@@ -353,7 +564,10 @@
         setBusy(true);
         setState('Aguardando seleção do adaptador');
         try {
-          const device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true });
+          const device = await navigator.bluetooth.requestDevice({
+            acceptAllDevices: true,
+            optionalServices: ['fff0'],
+          });
           selectedDevice = device;
           renderDevice(device);
           device.addEventListener('gattserverdisconnected', handleDisconnected);
@@ -365,10 +579,48 @@
           setState('Conectando ao servidor GATT');
           const server = await device.gatt.connect();
           setState('Conectado · enumerando GATT', 'connected');
-          await inspectServices(server);
-          if (device.gatt.connected) {
-            setState('Conectado · GATT consultado', 'connected');
+          const discovered = await inspectServices(server);
+          elmService = discovered.find(({ service }) => uuidMatches(service.uuid, 'fff0'))?.service ?? null;
+          if (!elmService) {
+            fff1State.textContent = 'Serviço FFF0 não encontrado';
+            fff2State.textContent = 'Não consultada';
+            setSerialStatus('FFF0 não encontrado', 'bad');
+            throw new Error('A conexão GATT foi estabelecida, mas o serviço FFF0 não apareceu na lista de serviços primários.');
           }
+
+          const elmEntry = discovered.find(({ service }) => service === elmService);
+          const elmCharacteristics = elmEntry?.characteristics ?? [];
+          fff1Characteristic = elmCharacteristics.find((characteristic) => uuidMatches(characteristic.uuid, 'fff1')) ?? null;
+          fff2Characteristic = elmCharacteristics.find((characteristic) => uuidMatches(characteristic.uuid, 'fff2')) ?? null;
+          const fff1Properties = fff1Characteristic
+            ? [
+              fff1Characteristic.properties.write ? 'write' : null,
+              fff1Characteristic.properties.writeWithoutResponse ? 'write without response' : null,
+              fff1Characteristic.properties.notify ? 'notify' : null,
+              fff1Characteristic.properties.indicate ? 'indicate' : null,
+            ].filter(Boolean)
+            : [];
+          fff1State.textContent = fff1Characteristic
+            ? `Localizada · ${fff1Properties.join(' + ') || 'sem propriedades de envio/notify'}`
+            : 'FFF1 não encontrada no serviço FFF0';
+          fff2State.textContent = fff2Characteristic
+            ? `Encontrada · somente identificada (${fff2Characteristic.properties.write ? 'write' : 'propriedades listadas'}); não usada`
+            : 'Não encontrada · não consultada em outro serviço';
+
+          if (!fff1Characteristic) {
+            setSerialStatus('FFF1 não encontrada', 'bad');
+            throw new Error('O serviço FFF0 foi encontrado, mas a característica FFF1 não foi enumerada.');
+          }
+
+          if (fff1Characteristic.properties.notify) {
+            await enableNotifications();
+          } else {
+            setSerialStatus('FFF1 não anuncia notify', 'bad');
+          }
+          if (device.gatt.connected) {
+            setState('Conectado · FFF0/FFF1 identificados', 'connected');
+          }
+          updateSerialControls();
         } catch (error) {
           const title = error?.name === 'NotFoundError'
             ? 'Busca cancelada ou sem seleção'
@@ -379,6 +631,7 @@
                 : 'Não foi possível concluir a operação BLE';
           showError(title, error);
           setState(selectedDevice?.gatt?.connected ? 'Conectado · enumeração incompleta' : 'Desconectado', 'error');
+          updateSerialControls();
         } finally {
           setBusy(false);
         }
@@ -386,6 +639,10 @@
 
       async function disconnectDevice() {
         clearError();
+        if (isBusy || isSending || isChangingNotifications) {
+          showError('Operação serial em andamento', new Error('Aguarde a escrita ou a alteração de notificações terminar antes de desconectar.'));
+          return;
+        }
         if (!selectedDevice?.gatt?.connected) {
           setState('Desconectado');
           setBusy(false);
@@ -393,13 +650,16 @@
         }
 
         const device = selectedDevice;
-        device.removeEventListener('gattserverdisconnected', handleDisconnected);
         try {
+          if (notificationsStarted) {
+            await enableNotifications();
+          }
+          device.removeEventListener('gattserverdisconnected', handleDisconnected);
           device.gatt.disconnect();
+          clearSerialState();
           setState('Desconectado');
           resetGatt();
         } catch (error) {
-          device.addEventListener('gattserverdisconnected', handleDisconnected);
           showError('Erro ao desconectar', error);
           setState('Falha ao desconectar', 'error');
         } finally {
@@ -411,7 +671,13 @@
         if (!isBusy) void findAndConnect();
       });
       disconnectButton.addEventListener('click', () => {
-        if (!isBusy) void disconnectDevice();
+        if (!isBusy && !isSending && !isChangingNotifications) void disconnectDevice();
+      });
+      notificationsButton.addEventListener('click', () => {
+        if (!isBusy && !isSending && !isChangingNotifications) void enableNotifications();
+      });
+      sendAtiButton.addEventListener('click', () => {
+        if (!isBusy && !isSending && !isChangingNotifications) void sendAti();
       });
     </script>
   </body>
