@@ -153,6 +153,11 @@
       .monitor-failure-name { color: var(--text); font-size: 10px; font-weight: 900; letter-spacing: .8px; }
       .monitor-failure-count { margin-top: 5px; color: var(--accent); font-size: 12px; font-weight: 800; }
       .monitor-failure-last { margin-top: 4px; color: var(--muted); font-size: 10px; line-height: 1.45; overflow-wrap: anywhere; }
+      .epc-panel { margin-top: 12px; padding: 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+      .epc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+      .epc-actions button { flex: 1 1 150px; min-height: 44px; }
+      .epc-status { margin: 8px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+      .epc-records { margin-top: 10px; color: var(--muted); font-size: 11px; line-height: 1.5; white-space: pre-wrap; }
       .hidden { display: none !important; }
       .footer { margin-top: 22px; color: var(--muted); text-align: center; font-size: 10px; line-height: 1.55; }
 
@@ -294,6 +299,15 @@
           <canvas class="chart-canvas" id="map-chart" aria-label="Gráfico temporal de MAP em kilopascals"></canvas>
         </article>
         <p class="monitor-status" id="monitor-status" aria-live="polite">Monitoramento parado. Nenhuma amostra coletada.</p>
+        <article class="epc-panel" aria-live="polite">
+          <h3 class="init-heading">REGISTRO MANUAL DE EVENTO EPC</h3>
+          <p class="epc-status" id="epc-status">Aguardando monitoramento contínuo. O horário representa o clique manual, não a detecção automática da luz EPC.</p>
+          <div class="epc-actions">
+            <button class="primary" id="register-epc-button" type="button" disabled>REGISTRAR EPC</button>
+            <button class="secondary" id="export-epc-button" type="button">Exportar registros JSON</button>
+          </div>
+          <div class="epc-records" id="epc-records">Nenhum registro local.</div>
+        </article>
         <article class="result-card" aria-live="polite">
           <h3 class="data-title">RESULTADO INTERPRETADO</h3>
           <p class="result-value" id="obd-value">Nenhum parâmetro lido.</p>
@@ -368,6 +382,10 @@
       const mapFailureCount = document.getElementById('map-failure-count');
       const rpmLastFailure = document.getElementById('rpm-last-failure');
       const mapLastFailure = document.getElementById('map-last-failure');
+      const registerEpcButton = document.getElementById('register-epc-button');
+      const exportEpcButton = document.getElementById('export-epc-button');
+      const epcStatus = document.getElementById('epc-status');
+      const epcRecords = document.getElementById('epc-records');
       const initState = document.getElementById('init-state');
       const initResetResult = document.getElementById('init-reset-result');
       const initEchoResult = document.getElementById('init-echo-result');
@@ -396,6 +414,13 @@
       let samples = [];
       let sampleStart = 0;
       let sampleCount = 0;
+      let activeEpcEvent = null;
+      let epcEvents = [];
+      let epcCaptureTimer = null;
+      let epcDatabasePromise = null;
+      let epcPersistenceQueue = Promise.resolve();
+      let epcStorageReady = false;
+      let epcStorageEnabled = true;
       const consecutiveFailures = { rpm: 0, map: 0 };
       const lastPidFailures = { rpm: null, map: null };
       let pendingTransaction = null;
@@ -413,6 +438,10 @@
       const MAX_CONSECUTIVE_PID_FAILURES = 3;
       const SAMPLE_RETENTION_MS = 120_000;
       const MAX_SAMPLE_COUNT = 240;
+      const EPC_CAPTURE_DURATION_MS = 120_000;
+      const EPC_DATABASE_NAME = 'up-tsi-monitor';
+      const EPC_DATABASE_VERSION = 1;
+      const EPC_STORE_NAME = 'epc-events';
       samples = new Array(MAX_SAMPLE_COUNT).fill(null);
 
       function setState(label, tone = '') {
@@ -451,6 +480,8 @@
         readMapButton.disabled = commandDisabled || !obdInitialized || isMonitoring;
         startMonitorButton.disabled = !monitorReady || commandDisabled || isMonitoring;
         stopMonitorButton.disabled = !isMonitoring;
+        registerEpcButton.disabled = !isMonitoring || Boolean(activeEpcEvent) || !epcStorageReady;
+        registerEpcButton.textContent = activeEpcEvent ? 'EPC EM CAPTURA' : 'REGISTRAR EPC';
         disconnectButton.disabled = !selectedDevice?.gatt?.connected || isBusy || isChangingNotifications;
       }
 
@@ -475,6 +506,219 @@
           errorDetails.classList.remove('hidden');
         }
         errorPanel.classList.remove('hidden');
+      }
+
+      function getEpcIndexedDb() {
+        return typeof indexedDB !== 'undefined' ? indexedDB : window.indexedDB;
+      }
+
+      function openEpcDatabase() {
+        if (epcDatabasePromise) return epcDatabasePromise;
+        const databaseApi = getEpcIndexedDb();
+        if (!databaseApi) return Promise.reject(new Error('IndexedDB não está disponível neste navegador.'));
+        epcDatabasePromise = new Promise((resolve, reject) => {
+          const request = databaseApi.open(EPC_DATABASE_NAME, EPC_DATABASE_VERSION);
+          request.onupgradeneeded = () => {
+            if (!request.result.objectStoreNames.contains(EPC_STORE_NAME)) {
+              request.result.createObjectStore(EPC_STORE_NAME, { keyPath: 'id' });
+            }
+          };
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error || new Error('Não foi possível abrir o armazenamento local.'));
+        });
+        return epcDatabasePromise;
+      }
+
+      function persistEpcEvent(event) {
+        return openEpcDatabase().then((database) => new Promise((resolve, reject) => {
+          const transaction = database.transaction(EPC_STORE_NAME, 'readwrite');
+          transaction.objectStore(EPC_STORE_NAME).put(event);
+          transaction.oncomplete = resolve;
+          transaction.onerror = () => reject(transaction.error || new Error('Não foi possível persistir o evento EPC.'));
+        }));
+      }
+
+      function cloneEpcEvent(event) {
+        return JSON.parse(JSON.stringify(event));
+      }
+
+      function queueEpcPersistence(event) {
+        if (!epcStorageEnabled) return Promise.resolve({ ok: false, skipped: true });
+        const snapshot = cloneEpcEvent(event);
+        const write = epcPersistenceQueue.then(() => persistEpcEvent(snapshot));
+        epcPersistenceQueue = write.then(
+          () => undefined,
+          (error) => {
+            epcStorageEnabled = false;
+            epcStatus.textContent = `Persistência local indisponível: ${error.message || String(error)}`;
+          },
+        );
+        return write.then(
+          () => ({ ok: true }),
+          (error) => ({ ok: false, error }),
+        );
+      }
+
+      function loadEpcEvents() {
+        return openEpcDatabase().then((database) => new Promise((resolve, reject) => {
+          const transaction = database.transaction(EPC_STORE_NAME, 'readonly');
+          const request = transaction.objectStore(EPC_STORE_NAME).getAll();
+          request.onsuccess = () => resolve(request.result || []);
+          request.onerror = () => reject(request.error || new Error('Não foi possível ler os registros EPC.'));
+        })).then((loadedEvents) => {
+          const mergedEvents = new Map(loadedEvents.map((event) => [event.id, event]));
+          for (const event of epcEvents) mergedEvents.set(event.id, event);
+          epcEvents = Array.from(mergedEvents.values())
+            .map((event) => ({
+              ...event,
+              preSamples: sortEpcSamples(event.preSamples),
+              postSamples: sortEpcSamples(event.postSamples),
+            }))
+            .sort((left, right) => right.clickedAt - left.clickedAt);
+          const interruptedEvents = epcEvents.filter((event) => event.status === 'capturing');
+          for (const event of interruptedEvents) {
+            event.status = 'incomplete';
+            event.incompleteReason = 'A página foi recarregada durante a captura.';
+            event.completedAt = Date.now();
+            event.completedAtIso = new Date(event.completedAt).toISOString();
+            queueEpcPersistence(event);
+          }
+          renderEpcEvents();
+        }).catch((error) => {
+          epcStorageEnabled = false;
+          epcStatus.textContent = `Persistência local indisponível: ${error.message || String(error)}`;
+          renderEpcEvents();
+        }).finally(() => {
+          epcStorageReady = true;
+          updateSerialControls();
+        });
+      }
+
+      function renderEpcEvents() {
+        if (epcEvents.length === 0) {
+          epcRecords.textContent = 'Nenhum registro local.';
+          return;
+        }
+        const lines = [`${epcEvents.length} registro(s) local(is):`];
+        for (const event of epcEvents.slice(0, 5)) {
+          lines.push(`${event.id} · ${event.clickedAtIso} · ${event.status} · ${(event.preSamples || []).length} antes / ${(event.postSamples || []).length} depois`);
+        }
+        if (epcEvents.length > 5) lines.push(`... e mais ${epcEvents.length - 5} registro(s).`);
+        epcRecords.textContent = lines.join('\n');
+      }
+
+      function createEpcEventId(clickedAt) {
+        const randomId = globalThis.crypto?.randomUUID?.();
+        return randomId ? `epc-${randomId}` : `epc-${clickedAt}-${Math.random().toString(36).slice(2, 10)}`;
+      }
+
+      function sortEpcSamples(sampleList = []) {
+        return sampleList
+          .map((sample) => ({ ...sample }))
+          .sort((left, right) => left.timestamp - right.timestamp);
+      }
+
+      function appendEpcFailure(parameter, result, attempt, totalAttempts) {
+        if (!activeEpcEvent) return;
+        activeEpcEvent.failures.push({
+          timestamp: Date.now(),
+          parameter,
+          kind: result?.kind || 'obd-error',
+          message: result?.error?.message || 'Resposta OBD-II inválida',
+          attempt,
+          totalAttempts,
+        });
+        queueEpcPersistence(activeEpcEvent);
+      }
+
+      function appendEpcSample(result) {
+        if (!activeEpcEvent || result.timestamp <= activeEpcEvent.clickedAt) return;
+        activeEpcEvent.postSamples = sortEpcSamples([...activeEpcEvent.postSamples, result]);
+        queueEpcPersistence(activeEpcEvent);
+      }
+
+      function finalizeEpcEvent(status, incompleteReason = '') {
+        if (!activeEpcEvent) return;
+        if (epcCaptureTimer) {
+          clearTimeout(epcCaptureTimer);
+          epcCaptureTimer = null;
+        }
+        const event = activeEpcEvent;
+        event.preSamples = sortEpcSamples(event.preSamples);
+        event.postSamples = sortEpcSamples(event.postSamples);
+        event.status = status;
+        event.completedAt = Date.now();
+        event.completedAtIso = new Date(event.completedAt).toISOString();
+        event.incompleteReason = incompleteReason || null;
+        event.captureDurationMs = event.completedAt - event.clickedAt;
+        activeEpcEvent = null;
+        epcEvents.unshift(event);
+        renderEpcEvents();
+        epcStatus.textContent = status === 'completed'
+          ? `Captura concluída: ${event.id} · 120 segundos após o clique preservados.`
+          : `Captura incompleta: ${event.id} · ${incompleteReason || 'captura interrompida'}. Dados já coletados foram preservados.`;
+        const persistence = queueEpcPersistence(event);
+        epcStatus.textContent = status === 'completed'
+          ? `Captura concluída: ${event.id} · 120 segundos após o clique preservados. Persistindo...`
+          : `Captura incompleta: ${event.id} · ${incompleteReason || 'captura interrompida'}. Persistindo...`;
+        void persistence.then((result) => {
+          event.persistenceStatus = result.ok ? 'saved' : 'failed';
+          epcStatus.textContent = result.ok
+            ? `Registro ${event.id} persistido localmente.`
+            : `Persistência local indisponível: ${result.error?.message || 'erro de armazenamento'}`;
+          renderEpcEvents();
+        });
+        updateSerialControls();
+      }
+
+      function registerManualEpc() {
+        if (activeEpcEvent) return;
+        if (!isMonitoring) {
+          showError('Monitoramento necessário', new Error('Inicie o monitoramento contínuo antes de registrar um evento EPC.'));
+          return;
+        }
+        const clickedAt = Date.now();
+        const cutoff = clickedAt - SAMPLE_RETENTION_MS;
+        activeEpcEvent = {
+          id: createEpcEventId(clickedAt),
+          source: 'manual-click',
+          manual: true,
+          clickedAt,
+          clickedAtIso: new Date(clickedAt).toISOString(),
+          status: 'capturing',
+          captureEndsAt: clickedAt + EPC_CAPTURE_DURATION_MS,
+          preSamples: sortEpcSamples(getSampleSnapshot()
+            .filter((sample) => sample.timestamp >= cutoff && sample.timestamp <= clickedAt)
+            .map((sample) => ({ ...sample }))),
+          postSamples: [],
+          failures: [],
+        };
+        epcStatus.textContent = `Capturando evento ${activeEpcEvent.id} · clique manual em ${activeEpcEvent.clickedAtIso} · aguardando 120 segundos posteriores.`;
+        queueEpcPersistence(activeEpcEvent);
+        epcCaptureTimer = setTimeout(() => finalizeEpcEvent('completed'), EPC_CAPTURE_DURATION_MS);
+        updateSerialControls();
+      }
+
+      function exportEpcEvents() {
+        const events = [...epcEvents, ...(activeEpcEvent ? [activeEpcEvent] : [])]
+          .map((event) => cloneEpcEvent({
+            ...event,
+            preSamples: sortEpcSamples(event.preSamples),
+            postSamples: sortEpcSamples(event.postSamples),
+          }))
+          .sort((left, right) => right.clickedAt - left.clickedAt);
+        const payload = JSON.stringify({
+          exportedAt: new Date().toISOString(),
+          source: 'Up TSI Monitor · registros manuais EPC',
+          events,
+        }, null, 2);
+        const blob = new Blob([payload], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `up-tsi-epc-events-${new Date().toISOString().replaceAll(':', '-')}.json`;
+        link.click();
+        URL.revokeObjectURL(url);
       }
 
       function resetGatt() {
@@ -1103,6 +1347,7 @@
         }
         consecutiveFailures[result.parameter] = 0;
         updatePidFailureDisplay(result.parameter);
+        appendEpcSample(result);
         renderMonitorCharts();
       }
 
@@ -1132,6 +1377,7 @@
           resolveWait();
         }
         if (cancelPending && pendingTransaction && isSending) cancelPendingTransaction(reason);
+        if (activeEpcEvent) finalizeEpcEvent('incomplete', reason);
         monitorStatus.textContent = `${reason} ${sampleCount} amostra(s) mantida(s) em memória.`;
         updateSerialControls();
       }
@@ -1159,6 +1405,7 @@
 
           const attemptsUsed = attempt;
           recordPidAttemptFailure(parameter, result, attempt, totalAttempts);
+          appendEpcFailure(parameter, result, attempt, totalAttempts);
 
           if (result.fatal || !selectedDevice?.gatt?.connected) {
             recordPidFailure(parameter, result.error, attemptsUsed);
@@ -1453,6 +1700,8 @@
       stopMonitorButton.addEventListener('click', () => {
         stopMonitoring('Monitoramento parado manualmente.', true);
       });
+      registerEpcButton.addEventListener('click', registerManualEpc);
+      exportEpcButton.addEventListener('click', exportEpcEvents);
       readRpmButton.addEventListener('click', () => {
         if (!isBusy && !isSending && !isChangingNotifications) void runFixedCommand('rpm');
       });
@@ -1461,6 +1710,8 @@
       });
       window.addEventListener('resize', renderMonitorCharts);
       renderMonitorCharts();
+      epcStatus.textContent = 'Carregando registros EPC locais...';
+      void loadEpcEvents();
     </script>
   </body>
 </html>
