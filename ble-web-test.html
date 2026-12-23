@@ -148,6 +148,11 @@
       .chart-title { margin: 0; color: var(--text); font-size: 11px; font-weight: 900; letter-spacing: .7px; }
       .chart-canvas { display: block; width: 100%; height: 150px; margin-top: 8px; }
       .monitor-status { margin: 10px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+      .monitor-failures { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+      .monitor-failure-card { min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); }
+      .monitor-failure-name { color: var(--text); font-size: 10px; font-weight: 900; letter-spacing: .8px; }
+      .monitor-failure-count { margin-top: 5px; color: var(--accent); font-size: 12px; font-weight: 800; }
+      .monitor-failure-last { margin-top: 4px; color: var(--muted); font-size: 10px; line-height: 1.45; overflow-wrap: anywhere; }
       .hidden { display: none !important; }
       .footer { margin-top: 22px; color: var(--muted); text-align: center; font-size: 10px; line-height: 1.55; }
 
@@ -268,6 +273,18 @@
             <p class="monitor-value-time" id="live-map-time">Aguardando amostra</p>
           </article>
         </div>
+        <div class="monitor-failures" aria-live="polite">
+          <article class="monitor-failure-card">
+            <div class="monitor-failure-name">RPM · FALHAS CONSECUTIVAS</div>
+            <div class="monitor-failure-count" id="rpm-failure-count">0 / 3</div>
+            <div class="monitor-failure-last" id="rpm-last-failure">Última falha: nenhuma</div>
+          </article>
+          <article class="monitor-failure-card">
+            <div class="monitor-failure-name">MAP · FALHAS CONSECUTIVAS</div>
+            <div class="monitor-failure-count" id="map-failure-count">0 / 3</div>
+            <div class="monitor-failure-last" id="map-last-failure">Última falha: nenhuma</div>
+          </article>
+        </div>
         <article class="chart-card">
           <h3 class="chart-title">RPM · ÚLTIMOS 120 SEGUNDOS</h3>
           <canvas class="chart-canvas" id="rpm-chart" aria-label="Gráfico temporal de RPM"></canvas>
@@ -347,6 +364,10 @@
       const rpmChart = document.getElementById('rpm-chart');
       const mapChart = document.getElementById('map-chart');
       const monitorStatus = document.getElementById('monitor-status');
+      const rpmFailureCount = document.getElementById('rpm-failure-count');
+      const mapFailureCount = document.getElementById('map-failure-count');
+      const rpmLastFailure = document.getElementById('rpm-last-failure');
+      const mapLastFailure = document.getElementById('map-last-failure');
       const initState = document.getElementById('init-state');
       const initResetResult = document.getElementById('init-reset-result');
       const initEchoResult = document.getElementById('init-echo-result');
@@ -375,6 +396,8 @@
       let samples = [];
       let sampleStart = 0;
       let sampleCount = 0;
+      const consecutiveFailures = { rpm: 0, map: 0 };
+      const lastPidFailures = { rpm: null, map: null };
       let pendingTransaction = null;
       let transactionSequence = 0;
       let elmService = null;
@@ -386,6 +409,8 @@
       const ELM_RESET_TIMEOUT_MS = 15_000;
       const ELM_CARRIAGE_RETURN = String.fromCharCode(13);
       const MONITOR_INTERVAL_MS = 1_000;
+      const MONITOR_RETRY_DELAY_MS = 300;
+      const MAX_CONSECUTIVE_PID_FAILURES = 3;
       const SAMPLE_RETENTION_MS = 120_000;
       const MAX_SAMPLE_COUNT = 240;
       samples = new Array(MAX_SAMPLE_COUNT).fill(null);
@@ -599,7 +624,7 @@
           transaction.reject(new Error(`Timeout: o ELM327 não retornou o prompt > em ${timeoutMs / 1000} segundos para ${command}.`));
           receiveState.textContent = 'Tempo limite aguardando o prompt >';
           updateSerialControls();
-        }, ELM_PROMPT_TIMEOUT_MS);
+        }, timeoutMs);
         pendingTransaction = transaction;
         updateSerialControls();
         return transaction;
@@ -767,6 +792,7 @@
         setSerialStatus(`Transação pendente · ${command}`, 'good');
         updateSerialControls();
         clearError();
+        let writeFailed = false;
 
         try {
           let writePromise;
@@ -777,6 +803,10 @@
           } else {
             throw new Error('FFF1 não oferece uma API de escrita compatível com as propriedades anunciadas.');
           }
+          writePromise = writePromise.catch((error) => {
+            writeFailed = true;
+            throw error;
+          });
           await Promise.race([writePromise, responsePromise.then(() => undefined)]);
           sendState.textContent = `${command} + CR enviado · aguardando prompt >`;
           const rawResponse = await responsePromise;
@@ -826,9 +856,21 @@
             initProtocolResult.className = 'init-step-result failed';
             initState.textContent = 'Inicialização automática não confirmou o protocolo do veículo. Dados brutos preservados para diagnóstico.';
           }
-          if (options.monitoring && !isMonitoring) {
-            sendState.textContent = 'Transação do monitoramento cancelada';
-            return false;
+          if (options.monitoring) {
+            const isNoData = /\bNO\s+DATA\b/i.test(transaction.raw);
+            const fatal = !selectedDevice?.gatt?.connected
+              || writeFailed
+              || error.message?.startsWith('Timeout:')
+              || error.name === 'NetworkError'
+              || error.name === 'InvalidStateError'
+              || protocolNegotiationFailed;
+            return {
+              ok: false,
+              kind: isNoData ? 'no-data' : fatal ? 'fatal' : 'obd-error',
+              fatal: Boolean(fatal),
+              error,
+              response: partialResponse,
+            };
           }
           showError(`Falha na transação ${command}`, error);
           setSerialStatus(`Transação ${command} falhou`, 'bad');
@@ -1012,6 +1054,36 @@
         drawChart(mapChart, 'map', 'kPa', '#8be0bd');
       }
 
+      function updatePidFailureDisplay(parameter) {
+        const isRpm = parameter === 'rpm';
+        const countElement = isRpm ? rpmFailureCount : mapFailureCount;
+        const lastElement = isRpm ? rpmLastFailure : mapLastFailure;
+        countElement.textContent = `${consecutiveFailures[parameter]} / ${MAX_CONSECUTIVE_PID_FAILURES}`;
+        const failure = lastPidFailures[parameter];
+        lastElement.textContent = failure
+          ? `Última falha ${new Date(failure.timestamp).toLocaleTimeString('pt-BR', { hour12: false })}: ${failure.message}`
+          : 'Última falha: nenhuma';
+      }
+
+      function recordPidFailure(parameter, error, attempts) {
+        consecutiveFailures[parameter] += 1;
+        const detail = error?.message || String(error || 'Resposta inválida');
+        lastPidFailures[parameter] = {
+          timestamp: Date.now(),
+          message: `${detail} (${attempts} tentativa(s))`,
+        };
+        updatePidFailureDisplay(parameter);
+      }
+
+      function recordPidAttemptFailure(parameter, result, attempt, totalAttempts) {
+        const detail = result?.error?.message || 'Resposta OBD-II inválida';
+        lastPidFailures[parameter] = {
+          timestamp: Date.now(),
+          message: `${detail} · tentativa ${attempt}/${totalAttempts}`,
+        };
+        updatePidFailureDisplay(parameter);
+      }
+
       function addMonitorSample(result) {
         pruneSamples(result.timestamp);
         const writeIndex = (sampleStart + sampleCount) % MAX_SAMPLE_COUNT;
@@ -1029,6 +1101,8 @@
           liveMap.textContent = `${result.value} kPa`;
           liveMapTime.textContent = `Amostra ${timestamp}`;
         }
+        consecutiveFailures[result.parameter] = 0;
+        updatePidFailureDisplay(result.parameter);
         renderMonitorCharts();
       }
 
@@ -1062,18 +1136,67 @@
         updateSerialControls();
       }
 
+      async function runMonitorParameter(parameter, runId) {
+        const totalAttempts = 2;
+        let result = null;
+
+        for (let attempt = 1; attempt <= totalAttempts; attempt += 1) {
+          if (!isMonitoring || runId !== monitoringRun) return { cancelled: true };
+          result = await runFixedCommand(parameter, { monitoring: true });
+          if (result && typeof result === 'object' && typeof result.value === 'number') {
+            addMonitorSample(result);
+            return { ok: true };
+          }
+          if (!isMonitoring || runId !== monitoringRun) return { cancelled: true };
+          if (!result || typeof result !== 'object') {
+            result = {
+              kind: 'fatal',
+              fatal: true,
+              error: new Error('A transação foi interrompida antes de retornar um resultado.'),
+              response: '',
+            };
+          }
+
+          const attemptsUsed = attempt;
+          recordPidAttemptFailure(parameter, result, attempt, totalAttempts);
+
+          if (result.fatal || !selectedDevice?.gatt?.connected) {
+            recordPidFailure(parameter, result.error, attemptsUsed);
+            showError(`Falha grave na consulta ${parameter.toUpperCase()}`, result.error);
+            stopMonitoring(`Monitoramento interrompido por falha de transporte em ${parameter.toUpperCase()}.`, false);
+            return { fatal: true };
+          }
+
+          if (attempt < totalAttempts) {
+            const retryReason = result.kind === 'no-data' ? 'NO DATA' : 'resposta inválida';
+            monitorStatus.textContent = `${parameter.toUpperCase()}: ${retryReason}; repetindo uma vez em ${MONITOR_RETRY_DELAY_MS} ms.`;
+            await waitForNextCycle(MONITOR_RETRY_DELAY_MS, runId);
+            if (!isMonitoring || runId !== monitoringRun) return { cancelled: true };
+            continue;
+          }
+
+          recordPidFailure(parameter, result.error, attemptsUsed);
+          const failureCount = consecutiveFailures[parameter];
+          monitorStatus.textContent = `${parameter.toUpperCase()} falhou após ${attemptsUsed} tentativa(s) · sequência ${failureCount}/${MAX_CONSECUTIVE_PID_FAILURES}. O outro PID continuará enquanto o BLE estiver íntegro.`;
+          if (failureCount >= MAX_CONSECUTIVE_PID_FAILURES) {
+            showError(`Limite de falhas de ${parameter.toUpperCase()} atingido`, result.error);
+            stopMonitoring(`Monitoramento interrompido: ${failureCount} ciclos consecutivos sem leitura válida de ${parameter.toUpperCase()}.`, false);
+            return { fatal: true };
+          }
+          return { ok: false, recoverable: true };
+        }
+
+        return { ok: false, recoverable: true };
+      }
+
       async function monitorLoop(runId) {
         while (isMonitoring && runId === monitoringRun) {
           const cycleStarted = Date.now();
           for (const parameter of ['rpm', 'map']) {
             if (!isMonitoring || runId !== monitoringRun) return;
-            const result = await runFixedCommand(parameter, { monitoring: true });
-            if (result && typeof result === 'object') addMonitorSample(result);
+            const result = await runMonitorParameter(parameter, runId);
             if (!isMonitoring || runId !== monitoringRun) return;
-            if (!result || typeof result !== 'object') {
-              stopMonitoring(`Monitoramento interrompido: falha na consulta ${parameter.toUpperCase()}.`, false);
-              return;
-            }
+            if (result.fatal || result.cancelled) return;
           }
 
           const elapsed = Date.now() - cycleStarted;
