@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#101513">
+    <title>Up TSI Monitor | Teste BLE</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #101513;
+        --panel: #19211d;
+        --panel-raised: #202a24;
+        --line: #334139;
+        --text: #f2f4ec;
+        --muted: #a4afa7;
+        --accent: #d7ff70;
+        --accent-ink: #17200f;
+        --danger: #ff9588;
+        --good: #8be0bd;
+      }
+
+      * { box-sizing: border-box; }
+
+      body {
+        min-height: 100vh;
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      main {
+        width: min(100% - 32px, 680px);
+        margin: 0 auto;
+        padding: max(24px, env(safe-area-inset-top)) 0 max(36px, env(safe-area-inset-bottom));
+      }
+
+      .masthead, .section-heading, .device-line, .service-heading, .characteristic-heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .masthead { color: var(--muted); font-size: 11px; font-weight: 800; letter-spacing: 1.4px; }
+      .edition { color: var(--accent); }
+      .hero { padding: 38px 0 30px; }
+      .brand { margin: 0; font-size: clamp(38px, 12vw, 58px); line-height: 1; font-weight: 900; }
+      .brand span { color: var(--accent); }
+      .subtitle { margin: 10px 0 0; color: var(--muted); font-size: 15px; }
+      .rule { width: 48px; height: 3px; margin-top: 21px; background: var(--accent); }
+
+      .status, .device-card, .service-card, .notice, .error-panel, .empty-state {
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: var(--panel);
+      }
+
+      .status { display: flex; align-items: center; gap: 11px; padding: 14px; }
+      .status-dot { width: 9px; height: 9px; flex: 0 0 auto; border-radius: 50%; background: var(--muted); }
+      .status-dot.ready { background: var(--good); }
+      .status-dot.connected { background: var(--accent); }
+      .status-dot.error { background: var(--danger); }
+      .status-copy { min-width: 0; flex: 1; }
+      .status-label { color: var(--muted); font-size: 10px; font-weight: 800; letter-spacing: 1px; }
+      .status-value { margin-top: 4px; font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
+
+      .actions { display: flex; gap: 10px; margin: 14px 0 25px; }
+      button {
+        min-height: 50px;
+        border: 0;
+        border-radius: 8px;
+        padding: 0 16px;
+        font: inherit;
+        font-size: 14px;
+        font-weight: 800;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+      button:focus-visible { outline: 3px solid white; outline-offset: 3px; }
+      button:disabled { cursor: not-allowed; opacity: .46; }
+      .primary { flex: 1; background: var(--accent); color: var(--accent-ink); }
+      .secondary { border: 1px solid var(--line); background: var(--panel-raised); color: var(--text); }
+
+      .section-heading { margin: 25px 0 11px; }
+      h2 { margin: 0; font-size: 17px; }
+      .count { color: var(--accent); font-size: 11px; font-weight: 900; }
+      .empty-state { padding: 15px; }
+      .empty-title { margin: 0; font-size: 14px; font-weight: 800; }
+      .empty-copy, .notice { color: var(--muted); font-size: 12px; line-height: 1.55; }
+      .empty-copy { margin: 6px 0 0; }
+      .notice { margin-top: 22px; padding: 13px 14px; }
+      .notice strong { color: var(--text); }
+      .device-card, .service-card { padding: 14px; margin-top: 9px; }
+      .device-name { margin: 0; font-size: 15px; font-weight: 800; overflow-wrap: anywhere; }
+      .device-id, .uuid { margin: 7px 0 0; color: var(--muted); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; user-select: text; }
+      .service-heading { align-items: flex-start; }
+      .service-title { margin: 0; color: var(--accent); font: 700 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+      .service-type { color: var(--muted); font-size: 10px; white-space: nowrap; }
+      .characteristic { margin-top: 13px; padding-top: 12px; border-top: 1px solid var(--line); }
+      .characteristic-title { margin: 0; font: 700 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+      .properties { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+      .property { border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px; color: var(--muted); font-size: 10px; }
+      .property.enabled { border-color: #476948; color: var(--good); }
+      .error-panel { margin-top: 14px; padding: 13px; border-color: #69443e; background: #261b19; color: var(--danger); }
+      .error-title { margin: 0 0 7px; font-size: 13px; font-weight: 900; }
+      .error-message { margin: 0; color: #ffd1ca; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
+      .error-details { margin-top: 9px; color: #c39b94; font: 10px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+      .hidden { display: none !important; }
+      .footer { margin-top: 22px; color: var(--muted); text-align: center; font-size: 10px; line-height: 1.55; }
+
+      @media (max-width: 390px) {
+        main { width: min(100% - 24px, 680px); }
+        .actions { flex-direction: column; }
+        .actions button { width: 100%; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header class="masthead">
+        <span>GARAGE / BLE INSPECTOR</span>
+        <span class="edition">ETAPA 1</span>
+      </header>
+
+      <section class="hero" aria-labelledby="page-title">
+        <h1 class="brand" id="page-title">UP<span>!</span></h1>
+        <p class="subtitle">TSI Monitor · descoberta GATT</p>
+        <div class="rule" aria-hidden="true"></div>
+      </section>
+
+      <section class="status" aria-live="polite">
+        <span class="status-dot" id="status-dot"></span>
+        <div class="status-copy">
+          <div class="status-label">ESTADO DA CONEXÃO</div>
+          <div class="status-value" id="connection-state">Desconectado</div>
+        </div>
+      </section>
+
+      <div class="actions">
+        <button class="primary" id="scan-button" type="button">Procurar ELM327</button>
+        <button class="secondary" id="disconnect-button" type="button" disabled>Desconectar</button>
+      </div>
+
+      <section aria-labelledby="device-heading">
+        <div class="section-heading">
+          <h2 id="device-heading">Dispositivo</h2>
+        </div>
+        <div class="empty-state" id="device-empty">
+          <p class="empty-title">Nenhum adaptador selecionado</p>
+          <p class="empty-copy">Inicie a busca e escolha o ELM327 BLE na lista do navegador.</p>
+        </div>
+        <article class="device-card hidden" id="device-card">
+          <div class="device-line">
+            <h3 class="device-name" id="device-name"></h3>
+          </div>
+          <p class="device-id" id="device-id"></p>
+        </article>
+      </section>
+
+      <section aria-labelledby="gatt-heading">
+        <div class="section-heading">
+          <h2 id="gatt-heading">Serviços e características</h2>
+          <span class="count" id="service-count">00</span>
+        </div>
+        <div class="empty-state" id="gatt-empty">
+          <p class="empty-title">Aguardando conexão GATT</p>
+          <p class="empty-copy">Depois da conexão, a página tentará enumerar serviços primários, características e propriedades.</p>
+        </div>
+        <div id="gatt-list"></div>
+      </section>
+
+      <section class="error-panel hidden" id="error-panel" role="alert" aria-live="assertive">
+        <p class="error-title" id="error-title"></p>
+        <p class="error-message" id="error-message"></p>
+        <pre class="error-details hidden" id="error-details"></pre>
+      </section>
+
+      <aside class="notice">
+        <strong>Somente descoberta.</strong> Esta página não lê valores de características, não envia comandos OBD-II e não executa escrita. O Web Bluetooth pode bloquear serviços que não foram autorizados pelo navegador; como os UUIDs do adaptador são desconhecidos, um bloqueio será exibido como erro e não será contornado.
+      </aside>
+
+      <p class="footer">A API Web Bluetooth precisa ser suportada pelo Bluefy e executada em um contexto seguro. Esta página não envia dados a um servidor.</p>
+    </main>
+
+    <script>
+      const scanButton = document.getElementById('scan-button');
+      const disconnectButton = document.getElementById('disconnect-button');
+      const connectionState = document.getElementById('connection-state');
+      const statusDot = document.getElementById('status-dot');
+      const deviceEmpty = document.getElementById('device-empty');
+      const deviceCard = document.getElementById('device-card');
+      const deviceName = document.getElementById('device-name');
+      const deviceId = document.getElementById('device-id');
+      const gattEmpty = document.getElementById('gatt-empty');
+      const gattList = document.getElementById('gatt-list');
+      const serviceCount = document.getElementById('service-count');
+      const errorPanel = document.getElementById('error-panel');
+      const errorTitle = document.getElementById('error-title');
+      const errorMessage = document.getElementById('error-message');
+      const errorDetails = document.getElementById('error-details');
+
+      let selectedDevice = null;
+      let isBusy = false;
+
+      function setState(label, tone = '') {
+        connectionState.textContent = label;
+        statusDot.className = `status-dot${tone ? ` ${tone}` : ''}`;
+        disconnectButton.disabled = !selectedDevice?.gatt?.connected;
+      }
+
+      function setBusy(busy) {
+        isBusy = busy;
+        scanButton.disabled = busy || Boolean(selectedDevice?.gatt?.connected);
+        disconnectButton.disabled = busy || !selectedDevice?.gatt?.connected;
+        scanButton.textContent = busy ? 'Conectando e consultando…' : 'Procurar ELM327';
+      }
+
+      function clearError() {
+        errorPanel.classList.add('hidden');
+        errorDetails.classList.add('hidden');
+        errorTitle.textContent = '';
+        errorMessage.textContent = '';
+        errorDetails.textContent = '';
+      }
+
+      function showError(title, error) {
+        const name = error && typeof error.name === 'string' ? error.name : 'Erro';
+        const message = error && typeof error.message === 'string' && error.message
+          ? error.message
+          : String(error ?? 'O navegador não forneceu detalhes do erro.');
+        errorTitle.textContent = `${title} · ${name}`;
+        errorMessage.textContent = message;
+
+        if (error && typeof error.stack === 'string' && error.stack.trim()) {
+          errorDetails.textContent = error.stack;
+          errorDetails.classList.remove('hidden');
+        }
+        errorPanel.classList.remove('hidden');
+      }
+
+      function resetGatt() {
+        gattList.replaceChildren();
+        serviceCount.textContent = '00';
+        gattEmpty.classList.remove('hidden');
+        gattEmpty.querySelector('.empty-title').textContent = 'Aguardando conexão GATT';
+        gattEmpty.querySelector('.empty-copy').textContent = 'Depois da conexão, a página tentará enumerar serviços primários, características e propriedades.';
+      }
+
+      function addText(parent, tag, className, value) {
+        const element = document.createElement(tag);
+        if (className) element.className = className;
+        element.textContent = value;
+        parent.append(element);
+        return element;
+      }
+
+      function addProperty(parent, label, enabled) {
+        const chip = addText(parent, 'span', `property${enabled ? ' enabled' : ''}`, `${label}: ${enabled ? 'sim' : 'não'}`);
+        chip.setAttribute('aria-label', `${label}: ${enabled ? 'sim' : 'não'}`);
+      }
+
+      function renderDevice(device) {
+        deviceEmpty.classList.add('hidden');
+        deviceCard.classList.remove('hidden');
+        deviceName.textContent = device.name || device.localName || 'Nome não anunciado';
+        deviceId.textContent = `ID Bluetooth: ${device.id}`;
+      }
+
+      function renderService(service, characteristics) {
+        const card = document.createElement('article');
+        card.className = 'service-card';
+        const heading = document.createElement('div');
+        heading.className = 'service-heading';
+        const title = addText(heading, 'h3', 'service-title', service.uuid);
+        title.title = service.uuid;
+        addText(heading, 'span', 'service-type', service.isPrimary ? 'Primário' : 'Secundário');
+        card.append(heading);
+
+        if (characteristics.length === 0) {
+          addText(card, 'p', 'empty-copy', 'Nenhuma característica retornada para este serviço.');
+        }
+
+        for (const characteristic of characteristics) {
+          const row = document.createElement('div');
+          row.className = 'characteristic';
+          const characteristicTitle = addText(row, 'h4', 'characteristic-title', characteristic.uuid);
+          characteristicTitle.title = characteristic.uuid;
+          const properties = document.createElement('div');
+          properties.className = 'properties';
+          addProperty(properties, 'read', characteristic.properties.read);
+          addProperty(properties, 'write', characteristic.properties.write || characteristic.properties.writeWithoutResponse);
+          addProperty(properties, 'notify', characteristic.properties.notify);
+          addProperty(properties, 'indicate', characteristic.properties.indicate);
+          row.append(properties);
+          card.append(row);
+        }
+
+        gattList.append(card);
+      }
+
+      function handleDisconnected() {
+        setState('Desconectado inesperadamente', 'error');
+        setBusy(false);
+        if (selectedDevice) {
+          selectedDevice.removeEventListener('gattserverdisconnected', handleDisconnected);
+        }
+        resetGatt();
+      }
+
+      async function inspectServices(server) {
+        gattEmpty.querySelector('.empty-title').textContent = 'Consultando serviços primários';
+        gattEmpty.querySelector('.empty-copy').textContent = 'Aguarde a enumeração GATT solicitada ao adaptador.';
+
+        const services = await server.getPrimaryServices();
+        serviceCount.textContent = String(services.length).padStart(2, '0');
+        gattList.replaceChildren();
+
+        if (services.length === 0) {
+          gattEmpty.querySelector('.empty-title').textContent = 'Nenhum serviço retornado';
+          gattEmpty.querySelector('.empty-copy').textContent = 'O dispositivo conectou, mas o navegador não retornou serviços primários.';
+          gattEmpty.classList.remove('hidden');
+          return;
+        }
+
+        gattEmpty.classList.add('hidden');
+        for (const service of services) {
+          try {
+            const characteristics = await service.getCharacteristics();
+            renderService(service, characteristics);
+          } catch (error) {
+            const card = document.createElement('article');
+            card.className = 'service-card';
+            addText(card, 'h3', 'service-title', service.uuid);
+            addText(card, 'p', 'error-message', `Não foi possível enumerar as características: ${error?.name ?? 'Erro'}: ${error?.message ?? String(error)}`);
+            gattList.append(card);
+          }
+        }
+      }
+
+      async function findAndConnect() {
+        clearError();
+        resetGatt();
+
+        if (!navigator.bluetooth || typeof navigator.bluetooth.requestDevice !== 'function') {
+          showError('Web Bluetooth indisponível', new Error('Este navegador não disponibiliza navigator.bluetooth.requestDevice(). Abra a página em uma versão do Bluefy com suporte a Web Bluetooth.'));
+          setState('Web Bluetooth indisponível', 'error');
+          return;
+        }
+
+        setBusy(true);
+        setState('Aguardando seleção do adaptador');
+        try {
+          const device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true });
+          selectedDevice = device;
+          renderDevice(device);
+          device.addEventListener('gattserverdisconnected', handleDisconnected);
+
+          if (!device.gatt) {
+            throw new Error('O dispositivo selecionado não expõe um servidor GATT. Confirme se ele é um adaptador BLE, não Bluetooth Classic.');
+          }
+
+          setState('Conectando ao servidor GATT');
+          const server = await device.gatt.connect();
+          setState('Conectado · enumerando GATT', 'connected');
+          await inspectServices(server);
+          if (device.gatt.connected) {
+            setState('Conectado · GATT consultado', 'connected');
+          }
+        } catch (error) {
+          const title = error?.name === 'NotFoundError'
+            ? 'Busca cancelada ou sem seleção'
+            : error?.name === 'SecurityError'
+              ? 'Acesso GATT bloqueado pelo navegador'
+              : error?.name === 'NetworkError'
+                ? 'Falha ao conectar ou comunicar com o adaptador'
+                : 'Não foi possível concluir a operação BLE';
+          showError(title, error);
+          setState(selectedDevice?.gatt?.connected ? 'Conectado · enumeração incompleta' : 'Desconectado', 'error');
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      async function disconnectDevice() {
+        clearError();
+        if (!selectedDevice?.gatt?.connected) {
+          setState('Desconectado');
+          setBusy(false);
+          return;
+        }
+
+        const device = selectedDevice;
+        device.removeEventListener('gattserverdisconnected', handleDisconnected);
+        try {
+          device.gatt.disconnect();
+          setState('Desconectado');
+          resetGatt();
+        } catch (error) {
+          device.addEventListener('gattserverdisconnected', handleDisconnected);
+          showError('Erro ao desconectar', error);
+          setState('Falha ao desconectar', 'error');
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      scanButton.addEventListener('click', () => {
+        if (!isBusy) void findAndConnect();
+      });
+      disconnectButton.addEventListener('click', () => {
+        if (!isBusy) void disconnectDevice();
+      });
+    </script>
+  </body>
+</html>
