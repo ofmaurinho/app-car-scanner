@@ -130,6 +130,15 @@
       .data-title { margin: 0; color: var(--muted); font-size: 10px; font-weight: 900; letter-spacing: 1px; }
       .data-output { min-height: 46px; max-height: 190px; margin: 8px 0 0; overflow: auto; color: var(--text); font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
       .serial-note { margin: 9px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
+      .init-panel { margin-top: 12px; padding: 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+      .init-heading { margin: 0; color: var(--text); font-size: 12px; font-weight: 900; letter-spacing: .5px; }
+      .init-state { margin: 6px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+      .init-steps { display: grid; gap: 7px; margin: 11px 0 0; padding: 0; list-style: none; }
+      .init-step { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; padding-top: 7px; border-top: 1px solid var(--line); font-size: 11px; }
+      .init-step-name { color: var(--text); font-weight: 800; }
+      .init-step-result { color: var(--muted); text-align: right; overflow-wrap: anywhere; }
+      .init-step-result.done { color: var(--good); }
+      .init-step-result.failed { color: var(--danger); }
       .hidden { display: none !important; }
       .footer { margin-top: 22px; color: var(--muted); text-align: center; font-size: 10px; line-height: 1.55; }
 
@@ -215,7 +224,17 @@
         <div class="actions serial-actions">
           <button class="secondary" id="notifications-button" type="button" disabled>Ativar notificações</button>
         </div>
+        <div class="init-panel" aria-live="polite">
+          <h3 class="init-heading">INICIALIZAÇÃO OBD-II</h3>
+          <p class="init-state" id="init-state">Conecte-se e ative as notificações para inicializar o adaptador.</p>
+          <ol class="init-steps">
+            <li class="init-step"><span class="init-step-name">ATZ · Reset</span><span class="init-step-result" id="init-reset-result">Pendente</span></li>
+            <li class="init-step"><span class="init-step-name">ATE0 · Desativar eco</span><span class="init-step-result" id="init-echo-result">Pendente</span></li>
+            <li class="init-step"><span class="init-step-name">ATSP0 · Protocolo automático</span><span class="init-step-result" id="init-protocol-result">Pendente</span></li>
+          </ol>
+        </div>
         <div class="actions serial-actions command-actions">
+          <button class="primary" id="initialize-obd-button" type="button" disabled>Inicializar OBD-II</button>
           <button class="command-button" id="ate0-button" type="button" disabled>Executar ATE0</button>
           <button class="read-button" id="read-rpm-button" type="button" disabled>Ler RPM</button>
           <button class="read-button" id="read-map-button" type="button" disabled>Ler MAP</button>
@@ -280,6 +299,11 @@
       const sendState = document.getElementById('send-state');
       const receiveState = document.getElementById('receive-state');
       const notificationsButton = document.getElementById('notifications-button');
+      const initializeObdButton = document.getElementById('initialize-obd-button');
+      const initState = document.getElementById('init-state');
+      const initResetResult = document.getElementById('init-reset-result');
+      const initEchoResult = document.getElementById('init-echo-result');
+      const initProtocolResult = document.getElementById('init-protocol-result');
       const ate0Button = document.getElementById('ate0-button');
       const readRpmButton = document.getElementById('read-rpm-button');
       const readMapButton = document.getElementById('read-map-button');
@@ -294,6 +318,9 @@
       let isBusy = false;
       let isSending = false;
       let isChangingNotifications = false;
+      let isInitializing = false;
+      let obdInitialized = false;
+      let initializationRun = 0;
       let pendingTransaction = null;
       let transactionSequence = 0;
       let elmService = null;
@@ -302,6 +329,7 @@
       let notificationsStarted = false;
       let notificationHandler = null;
       const ELM_PROMPT_TIMEOUT_MS = 8_000;
+      const ELM_RESET_TIMEOUT_MS = 15_000;
       const ELM_CARRIAGE_RETURN = String.fromCharCode(13);
 
       function setState(label, tone = '') {
@@ -326,15 +354,17 @@
 
       function updateSerialControls() {
         const connected = Boolean(selectedDevice?.gatt?.connected && fff1Characteristic);
-        notificationsButton.disabled = !connected || isBusy || isSending || isChangingNotifications || Boolean(pendingTransaction)
+        const transactionLocked = isBusy || isSending || isChangingNotifications || isInitializing || Boolean(pendingTransaction);
+        notificationsButton.disabled = !connected || transactionLocked
           || !fff1Characteristic?.properties.notify;
         notificationsButton.textContent = notificationsStarted ? 'Interromper notificações' : 'Ativar notificações';
-        const commandDisabled = !connected || !notificationsStarted || isBusy || isSending || isChangingNotifications
-          || Boolean(pendingTransaction)
+        const commandDisabled = !connected || !notificationsStarted || transactionLocked
           || !(fff1Characteristic?.properties.write || fff1Characteristic?.properties.writeWithoutResponse);
+        initializeObdButton.disabled = commandDisabled;
+        initializeObdButton.textContent = obdInitialized ? 'Reinicializar OBD-II' : 'Inicializar OBD-II';
         ate0Button.disabled = commandDisabled;
-        readRpmButton.disabled = commandDisabled;
-        readMapButton.disabled = commandDisabled;
+        readRpmButton.disabled = commandDisabled || !obdInitialized;
+        readMapButton.disabled = commandDisabled || !obdInitialized;
         disconnectButton.disabled = !selectedDevice?.gatt?.connected || isBusy || isChangingNotifications;
       }
 
@@ -428,6 +458,9 @@
       }
 
       function clearSerialState() {
+        initializationRun += 1;
+        isInitializing = false;
+        obdInitialized = false;
         cancelPendingTransaction('Conexão encerrada antes do prompt do ELM327.');
         if (fff1Characteristic && notificationHandler) {
           fff1Characteristic.removeEventListener('characteristicvaluechanged', notificationHandler);
@@ -443,6 +476,13 @@
         fff2State.textContent = 'Reservada para investigação; não utilizada';
         sendState.textContent = 'Nenhum';
         receiveState.textContent = 'Nenhum';
+        initState.textContent = 'Conecte-se e ative as notificações para inicializar o adaptador.';
+        initResetResult.textContent = 'Pendente';
+        initEchoResult.textContent = 'Pendente';
+        initProtocolResult.textContent = 'Pendente';
+        for (const resultElement of [initResetResult, initEchoResult, initProtocolResult]) {
+          resultElement.className = 'init-step-result';
+        }
         receivedText.textContent = 'Nenhum dado recebido.';
         receivedHex.textContent = 'Nenhum dado recebido.';
         setSerialStatus('Aguardando FFF1');
@@ -489,10 +529,12 @@
           reject: rejectResponse,
           timeoutId: null,
         };
+        const timeoutMs = command === 'ATZ' ? ELM_RESET_TIMEOUT_MS : ELM_PROMPT_TIMEOUT_MS;
+        transaction.timeoutMs = timeoutMs;
         transaction.timeoutId = setTimeout(() => {
           if (pendingTransaction !== transaction) return;
           pendingTransaction = null;
-          transaction.reject(new Error(`Timeout: o ELM327 não retornou o prompt > em ${ELM_PROMPT_TIMEOUT_MS / 1000} segundos.`));
+          transaction.reject(new Error(`Timeout: o ELM327 não retornou o prompt > em ${timeoutMs / 1000} segundos para ${command}.`));
           receiveState.textContent = 'Tempo limite aguardando o prompt >';
           updateSerialControls();
         }, ELM_PROMPT_TIMEOUT_MS);
@@ -547,6 +589,9 @@
 
       function checkElmError(response) {
         const normalized = response.trim().toUpperCase();
+        if (/\bBUS\s+INIT\s*:\s*ERROR\b/.test(normalized) || /\bBUS\s+INIT\s+ERROR\b/.test(normalized)) {
+          throw new Error('BUS INIT: ERROR. O ELM327 não conseguiu inicializar o barramento do veículo. A seleção ATSP0 foi aceita, mas o protocolo ainda não foi confirmado.');
+        }
         if (/\bNO\s+DATA\b/.test(normalized)) throw new Error('O ELM327 respondeu NO DATA. O veículo pode não fornecer esse PID neste estado.');
         if (/\bUNABLE\s+TO\s+CONNECT\b/.test(normalized)) throw new Error('O ELM327 respondeu UNABLE TO CONNECT. Verifique a ignição, o adaptador e a ligação ao veículo.');
         if (normalized.split(/[\s\r\n]+/).includes('?')) throw new Error('O ELM327 respondeu ?. O adaptador não reconheceu o comando ou o protocolo atual.');
@@ -564,10 +609,19 @@
 
       function interpretObdResponse(kind, response) {
         checkElmError(response);
+        const tokens = response.toUpperCase().split(/[\s\r\n]+/).filter(Boolean);
+        if (kind === 'atz') {
+          if (response.trim().length === 0) throw new Error('ATZ terminou sem banner do adaptador nem resposta antes do prompt.');
+          const banner = response.trim().replace(/[\r\n]+/g, ' ');
+          return `Reset concluído · ${banner}`;
+        }
         if (kind === 'ate0') {
-          return response.toUpperCase().split(/[\s\r\n]+/).includes('OK')
-            ? 'Eco desativado (ATE0 confirmado).'
-            : 'ATE0 concluído; resposta sem confirmação OK.';
+          if (!tokens.includes('OK')) throw new Error('ATE0 não foi confirmado: o ELM327 não respondeu OK.');
+          return 'Eco desativado (ATE0 confirmado).';
+        }
+        if (kind === 'atsp0') {
+          if (!tokens.includes('OK')) throw new Error('ATSP0 não foi confirmado: o ELM327 não respondeu OK.');
+          return 'ATSP0 aceito · protocolo automático selecionado; a negociação com o veículo ocorre na primeira consulta OBD-II.';
         }
         if (kind === 'rpm') {
           const bytes = findObdBytes(response, '0C', 2);
@@ -589,17 +643,21 @@
         obdResultStatus.textContent = `Transação ${command} concluída no prompt do ELM327.`;
       }
 
-      async function runFixedCommand(kind) {
-        const commandByKind = Object.freeze({ ate0: 'ATE0', rpm: '010C', map: '010B' });
+      async function runFixedCommand(kind, options = {}) {
+        const commandByKind = Object.freeze({ atz: 'ATZ', ate0: 'ATE0', atsp0: 'ATSP0', rpm: '010C', map: '010B' });
         const command = commandByKind[kind];
-        if (!command) return;
+        if (!command) return false;
+        if (isInitializing && !options.initialization) {
+          showError('Inicialização em andamento', new Error('Aguarde ATZ, ATE0 e ATSP0 terminarem antes de iniciar outra operação.'));
+          return false;
+        }
         if (pendingTransaction || isSending) {
           showError('Transação em andamento', new Error('Aguarde o prompt > da transação atual antes de iniciar outro comando.'));
-          return;
+          return false;
         }
         if (!fff1Characteristic || !selectedDevice?.gatt?.connected || !notificationsStarted) {
           showError('Conexão serial não pronta', new Error('Conecte-se ao adaptador e mantenha as notificações de FFF1 ativas.'));
-          return;
+          return false;
         }
 
         const transaction = createTransaction(command, kind);
@@ -610,7 +668,15 @@
         isSending = true;
         sendState.textContent = `Enviando ${command} + CR pela FFF1…`;
         receiveState.textContent = `Aguardando resposta completa de ${command} até o prompt >`;
-        obdValue.textContent = kind === 'rpm' ? 'Lendo RPM…' : kind === 'map' ? 'Lendo MAP…' : 'Desativando eco…';
+        obdValue.textContent = kind === 'rpm'
+          ? 'Lendo RPM…'
+          : kind === 'map'
+            ? 'Lendo MAP…'
+            : kind === 'atz'
+              ? 'Reiniciando adaptador…'
+              : kind === 'atsp0'
+                ? 'Selecionando protocolo automático…'
+                : 'Desativando eco…';
         obdResultStatus.textContent = `TX ${hex} · transação pendente`;
         commandResponse.textContent = 'Aguardando resposta sem eco…';
         commandResponseHex.textContent = 'Aguardando hexadecimal da resposta…';
@@ -636,7 +702,18 @@
           obdValue.textContent = interpreted;
           obdResultStatus.textContent = `${command} concluído · eco removido · prompt recebido`;
           sendState.textContent = `${command} + CR enviado com resposta de escrita · ${hex}`;
-          setSerialStatus(`${kind === 'ate0' ? 'Eco desativado' : 'Resposta OBD-II interpretada'} · ${command}`, 'good');
+          if (kind === 'atz') {
+            initResetResult.textContent = interpreted;
+            initResetResult.className = 'init-step-result done';
+          } else if (kind === 'ate0') {
+            initEchoResult.textContent = interpreted;
+            initEchoResult.className = 'init-step-result done';
+          } else if (kind === 'atsp0') {
+            initProtocolResult.textContent = interpreted;
+            initProtocolResult.className = 'init-step-result done';
+          }
+          setSerialStatus(`${kind === 'ate0' ? 'Eco desativado' : kind === 'atz' ? 'Reset concluído' : kind === 'atsp0' ? 'Seleção automática aceita' : 'Resposta OBD-II interpretada'} · ${command}`, 'good');
+          return true;
         } catch (error) {
           if (pendingTransaction === transaction) cancelPendingTransaction(`A escrita de ${command} falhou.`);
           const partialResponse = removeCommandEcho(transaction.raw, command);
@@ -649,8 +726,17 @@
           obdValue.textContent = error.message || 'Falha na transação.';
           obdResultStatus.textContent = `${command} não pôde ser concluído.`;
           sendState.textContent = error.message?.startsWith('Timeout:') ? 'Timeout aguardando prompt >' : `Falha em ${command} + CR`;
+          const protocolNegotiationFailed = /BUS\s+INIT\s*:\s*ERROR|BUS\s+INIT\s+ERROR|UNABLE\s+TO\s+CONNECT/i.test(transaction.raw);
+          if ((kind === 'rpm' || kind === 'map') && protocolNegotiationFailed) {
+            obdInitialized = false;
+            initProtocolResult.textContent = `ATSP0 aceito, mas a negociação falhou na primeira consulta: ${transaction.raw.match(/BUS\s+INIT\s*:\s*ERROR|BUS\s+INIT\s+ERROR|UNABLE\s+TO\s+CONNECT/i)?.[0] ?? 'erro de protocolo'}`;
+            initProtocolResult.className = 'init-step-result failed';
+            initState.textContent = 'Inicialização automática não confirmou o protocolo do veículo. Dados brutos preservados para diagnóstico.';
+          }
           showError(`Falha na transação ${command}`, error);
           setSerialStatus(`Transação ${command} falhou`, 'bad');
+          if (options.throwOnFailure) throw error;
+          return false;
         } finally {
           if (pendingTransaction === transaction) {
             pendingTransaction = null;
@@ -658,6 +744,78 @@
           }
           isSending = false;
           updateSerialControls();
+        }
+      }
+
+      async function initializeObd() {
+        if (!selectedDevice?.gatt?.connected || !fff1Characteristic || !notificationsStarted) {
+          showError('Inicialização não disponível', new Error('Conecte-se ao adaptador e ative as notificações de FFF1 antes de inicializar OBD-II.'));
+          return;
+        }
+        if (pendingTransaction || isSending || isChangingNotifications || isInitializing) {
+          showError('Transação em andamento', new Error('Aguarde a transação atual terminar antes de iniciar OBD-II.'));
+          return;
+        }
+
+        const runId = ++initializationRun;
+        let currentStep = null;
+        isInitializing = true;
+        obdInitialized = false;
+        initState.textContent = 'Executando ATZ, ATE0 e ATSP0 em sequência; cada etapa aguarda o prompt >.';
+        for (const resultElement of [initResetResult, initEchoResult, initProtocolResult]) {
+          resultElement.textContent = 'Pendente';
+          resultElement.className = 'init-step-result';
+        }
+        updateSerialControls();
+        clearError();
+
+        const steps = [
+          { kind: 'atz', result: initResetResult, label: 'ATZ', delayAfterMs: 1200 },
+          { kind: 'ate0', result: initEchoResult, label: 'ATE0', delayAfterMs: 150 },
+          { kind: 'atsp0', result: initProtocolResult, label: 'ATSP0', delayAfterMs: 450 },
+        ];
+
+        try {
+          for (const step of steps) {
+            if (runId !== initializationRun || !selectedDevice?.gatt?.connected) {
+              throw new Error('Inicialização interrompida porque a conexão foi encerrada.');
+            }
+            currentStep = step;
+            step.result.textContent = 'Enviando; aguardando resposta e prompt >';
+            obdResultStatus.textContent = `Inicialização: ${step.label} em andamento.`;
+            const completed = await runFixedCommand(step.kind, { initialization: true, throwOnFailure: true });
+            if (!completed) throw new Error(`${step.label} não foi concluído.`);
+            if (step.delayAfterMs > 0) {
+              initState.textContent = step.kind === 'atz'
+                ? 'Reset respondeu; aguardando o ELM327 concluir a inicialização interna.'
+                : `Aguardando ${step.label} estabilizar antes do próximo comando.`;
+              await new Promise((resolve) => setTimeout(resolve, step.delayAfterMs));
+            }
+          }
+
+          if (runId !== initializationRun || !selectedDevice?.gatt?.connected) {
+            throw new Error('Inicialização interrompida porque a conexão foi encerrada.');
+          }
+          obdInitialized = true;
+          initState.textContent = 'ATZ, ATE0 e ATSP0 concluídos. ATSP0 selecionou automático; o protocolo do veículo só será confirmado pela próxima consulta individual.';
+          obdResultStatus.textContent = 'Inicialização concluída · consultas RPM e MAP liberadas para execução manual.';
+          setSerialStatus('Inicialização concluída · protocolo aguardando negociação', 'good');
+        } catch (error) {
+          if (runId === initializationRun) {
+            obdInitialized = false;
+            initState.textContent = `Inicialização interrompida${currentStep ? ` em ${currentStep.label}` : ''}. Os dados recebidos foram preservados para diagnóstico.`;
+            if (currentStep) {
+              currentStep.result.textContent = `Falhou: ${error.message || String(error)}`;
+              currentStep.result.className = 'init-step-result failed';
+            }
+            showError('Falha na inicialização OBD-II', error);
+            setSerialStatus('Inicialização OBD-II falhou', 'bad');
+          }
+        } finally {
+          if (runId === initializationRun) {
+            isInitializing = false;
+            updateSerialControls();
+          }
         }
       }
 
@@ -878,6 +1036,9 @@
       });
       ate0Button.addEventListener('click', () => {
         if (!isBusy && !isSending && !isChangingNotifications) void runFixedCommand('ate0');
+      });
+      initializeObdButton.addEventListener('click', () => {
+        if (!isBusy && !isSending && !isChangingNotifications && !isInitializing) void initializeObd();
       });
       readRpmButton.addEventListener('click', () => {
         if (!isBusy && !isSending && !isChangingNotifications) void runFixedCommand('rpm');
