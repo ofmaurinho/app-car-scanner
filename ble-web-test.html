@@ -139,6 +139,15 @@
       .init-step-result { color: var(--muted); text-align: right; overflow-wrap: anywhere; }
       .init-step-result.done { color: var(--good); }
       .init-step-result.failed { color: var(--danger); }
+      .monitor-values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-top: 12px; }
+      .monitor-value-card { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+      .monitor-value-label { color: var(--muted); font-size: 10px; font-weight: 900; letter-spacing: 1px; }
+      .monitor-value-number { margin: 8px 0 0; color: var(--accent); font-size: clamp(24px, 8vw, 36px); line-height: 1.1; font-weight: 900; overflow-wrap: anywhere; }
+      .monitor-value-time { margin: 7px 0 0; color: var(--muted); font-size: 10px; line-height: 1.45; }
+      .chart-card { min-width: 0; margin-top: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+      .chart-title { margin: 0; color: var(--text); font-size: 11px; font-weight: 900; letter-spacing: .7px; }
+      .chart-canvas { display: block; width: 100%; height: 150px; margin-top: 8px; }
+      .monitor-status { margin: 10px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
       .hidden { display: none !important; }
       .footer { margin-top: 22px; color: var(--muted); text-align: center; font-size: 10px; line-height: 1.55; }
 
@@ -239,6 +248,35 @@
           <button class="read-button" id="read-rpm-button" type="button" disabled>Ler RPM</button>
           <button class="read-button" id="read-map-button" type="button" disabled>Ler MAP</button>
         </div>
+        <div class="section-heading">
+          <h2>Monitoramento</h2>
+          <span class="count">2 PID · 1 Hz alvo</span>
+        </div>
+        <div class="actions serial-actions command-actions">
+          <button class="primary" id="start-monitor-button" type="button" disabled>Iniciar monitoramento</button>
+          <button class="secondary" id="stop-monitor-button" type="button" disabled>Parar monitoramento</button>
+        </div>
+        <div class="monitor-values" aria-live="polite">
+          <article class="monitor-value-card">
+            <div class="monitor-value-label">RPM</div>
+            <p class="monitor-value-number" id="live-rpm">--</p>
+            <p class="monitor-value-time" id="live-rpm-time">Aguardando amostra</p>
+          </article>
+          <article class="monitor-value-card">
+            <div class="monitor-value-label">MAP</div>
+            <p class="monitor-value-number" id="live-map">--</p>
+            <p class="monitor-value-time" id="live-map-time">Aguardando amostra</p>
+          </article>
+        </div>
+        <article class="chart-card">
+          <h3 class="chart-title">RPM · ÚLTIMOS 120 SEGUNDOS</h3>
+          <canvas class="chart-canvas" id="rpm-chart" aria-label="Gráfico temporal de RPM"></canvas>
+        </article>
+        <article class="chart-card">
+          <h3 class="chart-title">MAP · ÚLTIMOS 120 SEGUNDOS</h3>
+          <canvas class="chart-canvas" id="map-chart" aria-label="Gráfico temporal de MAP em kilopascals"></canvas>
+        </article>
+        <p class="monitor-status" id="monitor-status" aria-live="polite">Monitoramento parado. Nenhuma amostra coletada.</p>
         <article class="result-card" aria-live="polite">
           <h3 class="data-title">RESULTADO INTERPRETADO</h3>
           <p class="result-value" id="obd-value">Nenhum parâmetro lido.</p>
@@ -260,7 +298,7 @@
           <h3 class="data-title">DADOS RECEBIDOS · HEXADECIMAL</h3>
           <pre class="data-output" id="received-hex">Nenhum dado recebido.</pre>
         </div>
-        <p class="serial-note">Os botões enviam somente ATE0, 010C e 010B pela FFF1. As respostas são coletadas até o prompt `&gt;`; o eco do comando é removido antes da interpretação. Não há comandos livres nem loop automático. FFF2 nunca é usada.</p>
+        <p class="serial-note">Os botões enviam comandos fixos pela FFF1. Cada resposta é coletada até o prompt `&gt;`; o eco é removido antes da interpretação. O monitoramento contínuo só funciona após toque explícito em Iniciar e envia apenas 010C/010B em sequência. Não há comandos livres. FFF2 nunca é usada.</p>
       </section>
 
       <section class="error-panel hidden" id="error-panel" role="alert" aria-live="assertive">
@@ -270,7 +308,7 @@
       </section>
 
       <aside class="notice">
-        <strong>Leitura OBD-II controlada.</strong> Os únicos comandos disponíveis são ATE0, 010C e 010B, acionados manualmente. RPM e MAP são consultas de leitura; esta página não disponibiliza escrita de parâmetros do veículo nem comandos livres. A FFF2 nunca é usada.
+        <strong>Leitura OBD-II controlada.</strong> ATZ, ATE0 e ATSP0 inicializam o adaptador. RPM e MAP usam somente 010C e 010B, manualmente ou em sequência quando o monitoramento é iniciado pelo usuário. Não há comandos livres, atuadores, limpeza de falhas ou escrita de parâmetros na ECU. A FFF2 nunca é usada.
       </aside>
 
       <p class="footer">A API Web Bluetooth precisa ser suportada pelo Bluefy e executada em um contexto seguro. Esta página não envia dados a um servidor.</p>
@@ -300,6 +338,15 @@
       const receiveState = document.getElementById('receive-state');
       const notificationsButton = document.getElementById('notifications-button');
       const initializeObdButton = document.getElementById('initialize-obd-button');
+      const startMonitorButton = document.getElementById('start-monitor-button');
+      const stopMonitorButton = document.getElementById('stop-monitor-button');
+      const liveRpm = document.getElementById('live-rpm');
+      const liveRpmTime = document.getElementById('live-rpm-time');
+      const liveMap = document.getElementById('live-map');
+      const liveMapTime = document.getElementById('live-map-time');
+      const rpmChart = document.getElementById('rpm-chart');
+      const mapChart = document.getElementById('map-chart');
+      const monitorStatus = document.getElementById('monitor-status');
       const initState = document.getElementById('init-state');
       const initResetResult = document.getElementById('init-reset-result');
       const initEchoResult = document.getElementById('init-echo-result');
@@ -321,6 +368,13 @@
       let isInitializing = false;
       let obdInitialized = false;
       let initializationRun = 0;
+      let isMonitoring = false;
+      let monitoringRun = 0;
+      let monitorTimer = null;
+      let monitorWaitResolve = null;
+      let samples = [];
+      let sampleStart = 0;
+      let sampleCount = 0;
       let pendingTransaction = null;
       let transactionSequence = 0;
       let elmService = null;
@@ -331,6 +385,10 @@
       const ELM_PROMPT_TIMEOUT_MS = 8_000;
       const ELM_RESET_TIMEOUT_MS = 15_000;
       const ELM_CARRIAGE_RETURN = String.fromCharCode(13);
+      const MONITOR_INTERVAL_MS = 1_000;
+      const SAMPLE_RETENTION_MS = 120_000;
+      const MAX_SAMPLE_COUNT = 240;
+      samples = new Array(MAX_SAMPLE_COUNT).fill(null);
 
       function setState(label, tone = '') {
         connectionState.textContent = label;
@@ -354,7 +412,8 @@
 
       function updateSerialControls() {
         const connected = Boolean(selectedDevice?.gatt?.connected && fff1Characteristic);
-        const transactionLocked = isBusy || isSending || isChangingNotifications || isInitializing || Boolean(pendingTransaction);
+        const transactionLocked = isBusy || isSending || isChangingNotifications || isInitializing || isMonitoring || Boolean(pendingTransaction);
+        const monitorReady = connected && notificationsStarted && obdInitialized;
         notificationsButton.disabled = !connected || transactionLocked
           || !fff1Characteristic?.properties.notify;
         notificationsButton.textContent = notificationsStarted ? 'Interromper notificações' : 'Ativar notificações';
@@ -362,9 +421,11 @@
           || !(fff1Characteristic?.properties.write || fff1Characteristic?.properties.writeWithoutResponse);
         initializeObdButton.disabled = commandDisabled;
         initializeObdButton.textContent = obdInitialized ? 'Reinicializar OBD-II' : 'Inicializar OBD-II';
-        ate0Button.disabled = commandDisabled;
-        readRpmButton.disabled = commandDisabled || !obdInitialized;
-        readMapButton.disabled = commandDisabled || !obdInitialized;
+        ate0Button.disabled = commandDisabled || isMonitoring;
+        readRpmButton.disabled = commandDisabled || !obdInitialized || isMonitoring;
+        readMapButton.disabled = commandDisabled || !obdInitialized || isMonitoring;
+        startMonitorButton.disabled = !monitorReady || commandDisabled || isMonitoring;
+        stopMonitorButton.disabled = !isMonitoring;
         disconnectButton.disabled = !selectedDevice?.gatt?.connected || isBusy || isChangingNotifications;
       }
 
@@ -461,6 +522,7 @@
         initializationRun += 1;
         isInitializing = false;
         obdInitialized = false;
+        if (isMonitoring) stopMonitoring('Monitoramento parado: conexão BLE encerrada.', true);
         cancelPendingTransaction('Conexão encerrada antes do prompt do ELM327.');
         if (fff1Characteristic && notificationHandler) {
           fff1Characteristic.removeEventListener('characteristicvaluechanged', notificationHandler);
@@ -637,6 +699,20 @@
         throw new Error('Tipo de transação OBD-II não permitido.');
       }
 
+      function parseNumericObdValue(kind, response) {
+        if (kind === 'rpm') {
+          const bytes = findObdBytes(response, '0C', 2);
+          if (!bytes) throw new Error('Resposta sem o padrão OBD-II 41 0C A B esperado para RPM.');
+          return ((bytes[0] * 256) + bytes[1]) / 4;
+        }
+        if (kind === 'map') {
+          const bytes = findObdBytes(response, '0B', 1);
+          if (!bytes) throw new Error('Resposta sem o padrão OBD-II 41 0B A esperado para MAP.');
+          return bytes[0];
+        }
+        return null;
+      }
+
       function renderCommandResponse(command, response) {
         commandResponse.textContent = response || '(resposta vazia após remover o eco do comando)';
         commandResponseHex.textContent = toHex(response) || '(sem bytes de resposta após remover o eco)';
@@ -647,6 +723,10 @@
         const commandByKind = Object.freeze({ atz: 'ATZ', ate0: 'ATE0', atsp0: 'ATSP0', rpm: '010C', map: '010B' });
         const command = commandByKind[kind];
         if (!command) return false;
+        if (isMonitoring && !options.monitoring) {
+          showError('Monitoramento ativo', new Error('Pare o monitoramento antes de executar uma leitura individual.'));
+          return false;
+        }
         if (isInitializing && !options.initialization) {
           showError('Inicialização em andamento', new Error('Aguarde ATZ, ATE0 e ATSP0 terminarem antes de iniciar outra operação.'));
           return false;
@@ -657,6 +737,10 @@
         }
         if (!fff1Characteristic || !selectedDevice?.gatt?.connected || !notificationsStarted) {
           showError('Conexão serial não pronta', new Error('Conecte-se ao adaptador e mantenha as notificações de FFF1 ativas.'));
+          return false;
+        }
+        if ((kind === 'rpm' || kind === 'map') && !obdInitialized) {
+          showError('OBD-II não inicializado', new Error('Execute ATZ → ATE0 → ATSP0 antes das leituras RPM/MAP.'));
           return false;
         }
 
@@ -700,6 +784,10 @@
           renderCommandResponse(command, response);
           const interpreted = interpretObdResponse(kind, response);
           obdValue.textContent = interpreted;
+          const numericValue = parseNumericObdValue(kind, response);
+          const sample = numericValue === null
+            ? true
+            : { parameter: kind, value: numericValue, timestamp: Date.now(), raw: response };
           obdResultStatus.textContent = `${command} concluído · eco removido · prompt recebido`;
           sendState.textContent = `${command} + CR enviado com resposta de escrita · ${hex}`;
           if (kind === 'atz') {
@@ -713,7 +801,7 @@
             initProtocolResult.className = 'init-step-result done';
           }
           setSerialStatus(`${kind === 'ate0' ? 'Eco desativado' : kind === 'atz' ? 'Reset concluído' : kind === 'atsp0' ? 'Seleção automática aceita' : 'Resposta OBD-II interpretada'} · ${command}`, 'good');
-          return true;
+          return sample;
         } catch (error) {
           if (pendingTransaction === transaction) cancelPendingTransaction(`A escrita de ${command} falhou.`);
           const partialResponse = removeCommandEcho(transaction.raw, command);
@@ -722,6 +810,11 @@
           } else {
             commandResponse.textContent = '(nenhum dado de resposta recebido)';
             commandResponseHex.textContent = '(nenhum byte de resposta recebido)';
+          }
+          if (options.monitoring && !isMonitoring) {
+            sendState.textContent = 'Transação do monitoramento cancelada pelo usuário';
+            obdResultStatus.textContent = 'Monitoramento parado manualmente; amostras anteriores preservadas.';
+            return false;
           }
           obdValue.textContent = error.message || 'Falha na transação.';
           obdResultStatus.textContent = `${command} não pôde ser concluído.`;
@@ -732,6 +825,10 @@
             initProtocolResult.textContent = `ATSP0 aceito, mas a negociação falhou na primeira consulta: ${transaction.raw.match(/BUS\s+INIT\s*:\s*ERROR|BUS\s+INIT\s+ERROR|UNABLE\s+TO\s+CONNECT/i)?.[0] ?? 'erro de protocolo'}`;
             initProtocolResult.className = 'init-step-result failed';
             initState.textContent = 'Inicialização automática não confirmou o protocolo do veículo. Dados brutos preservados para diagnóstico.';
+          }
+          if (options.monitoring && !isMonitoring) {
+            sendState.textContent = 'Transação do monitoramento cancelada';
+            return false;
           }
           showError(`Falha na transação ${command}`, error);
           setSerialStatus(`Transação ${command} falhou`, 'bad');
@@ -752,7 +849,7 @@
           showError('Inicialização não disponível', new Error('Conecte-se ao adaptador e ative as notificações de FFF1 antes de inicializar OBD-II.'));
           return;
         }
-        if (pendingTransaction || isSending || isChangingNotifications || isInitializing) {
+        if (pendingTransaction || isSending || isChangingNotifications || isInitializing || isMonitoring) {
           showError('Transação em andamento', new Error('Aguarde a transação atual terminar antes de iniciar OBD-II.'));
           return;
         }
@@ -797,8 +894,8 @@
             throw new Error('Inicialização interrompida porque a conexão foi encerrada.');
           }
           obdInitialized = true;
-          initState.textContent = 'ATZ, ATE0 e ATSP0 concluídos. ATSP0 selecionou automático; o protocolo do veículo só será confirmado pela próxima consulta individual.';
-          obdResultStatus.textContent = 'Inicialização concluída · consultas RPM e MAP liberadas para execução manual.';
+          initState.textContent = 'ATZ, ATE0 e ATSP0 concluídos. ATSP0 selecionou automático; a negociação será confirmada pela próxima consulta manual ou pelo monitoramento iniciado pelo usuário.';
+          obdResultStatus.textContent = 'Inicialização concluída · leituras individuais e monitoramento liberados.';
           setSerialStatus('Inicialização concluída · protocolo aguardando negociação', 'good');
         } catch (error) {
           if (runId === initializationRun) {
@@ -817,6 +914,191 @@
             updateSerialControls();
           }
         }
+      }
+
+      function pruneSamples(now = Date.now()) {
+        const cutoff = now - SAMPLE_RETENTION_MS;
+        while (sampleCount > 0) {
+          const oldest = samples[sampleStart];
+          if (oldest && oldest.timestamp >= cutoff) break;
+          samples[sampleStart] = null;
+          sampleStart = (sampleStart + 1) % MAX_SAMPLE_COUNT;
+          sampleCount -= 1;
+        }
+      }
+
+      function getSampleSnapshot() {
+        return Array.from({ length: sampleCount }, (_, index) => samples[(sampleStart + index) % MAX_SAMPLE_COUNT]);
+      }
+
+      function drawChart(canvas, parameter, unit, color) {
+        const context = canvas.getContext('2d');
+        if (!context) return;
+        const bounds = canvas.getBoundingClientRect();
+        const width = Math.max(220, Math.floor(bounds.width));
+        const height = 150;
+        const ratio = window.devicePixelRatio || 1;
+        canvas.width = Math.floor(width * ratio);
+        canvas.height = Math.floor(height * ratio);
+        context.setTransform(ratio, 0, 0, ratio, 0, 0);
+        context.clearRect(0, 0, width, height);
+
+        const series = getSampleSnapshot().filter((sample) => sample.parameter === parameter);
+        const left = 43;
+        const right = width - 10;
+        const top = 14;
+        const bottom = height - 23;
+        const plotWidth = right - left;
+        const plotHeight = bottom - top;
+        context.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
+        context.lineWidth = 1;
+        context.strokeStyle = '#334139';
+        context.fillStyle = '#a4afa7';
+
+        if (series.length === 0) {
+          context.fillText('Aguardando amostras', left, Math.round((top + bottom) / 2));
+          return;
+        }
+
+        let minimum = Math.min(...series.map((sample) => sample.value));
+        let maximum = Math.max(...series.map((sample) => sample.value));
+        if (minimum === maximum) {
+          const padding = Math.max(1, Math.abs(minimum) * 0.05);
+          minimum -= padding;
+          maximum += padding;
+        } else {
+          const padding = (maximum - minimum) * 0.12;
+          minimum -= padding;
+          maximum += padding;
+        }
+
+        for (let gridIndex = 0; gridIndex <= 2; gridIndex += 1) {
+          const fraction = gridIndex / 2;
+          const y = top + plotHeight * fraction;
+          const value = maximum - (maximum - minimum) * fraction;
+          context.beginPath();
+          context.moveTo(left, y);
+          context.lineTo(right, y);
+          context.stroke();
+          context.fillText(String(Math.round(value)), 2, y + 3);
+        }
+
+        const windowStart = Date.now() - SAMPLE_RETENTION_MS;
+        context.strokeStyle = color;
+        context.lineWidth = 2;
+        context.beginPath();
+        series.forEach((sample, index) => {
+          const x = left + Math.max(0, Math.min(1, (sample.timestamp - windowStart) / SAMPLE_RETENTION_MS)) * plotWidth;
+          const y = top + ((maximum - sample.value) / (maximum - minimum)) * plotHeight;
+          if (index === 0) context.moveTo(x, y);
+          else context.lineTo(x, y);
+        });
+        context.stroke();
+        context.fillStyle = color;
+        const latest = series[series.length - 1];
+        const latestX = left + Math.max(0, Math.min(1, (latest.timestamp - windowStart) / SAMPLE_RETENTION_MS)) * plotWidth;
+        const latestY = top + ((maximum - latest.value) / (maximum - minimum)) * plotHeight;
+        context.beginPath();
+        context.arc(latestX, latestY, 3, 0, Math.PI * 2);
+        context.fill();
+        context.fillStyle = '#a4afa7';
+        context.fillText(`−120 s`, left, height - 5);
+        context.fillText(`agora · ${series.length} amostras · ${unit}`, Math.max(left + 65, right - 145), height - 5);
+      }
+
+      function renderMonitorCharts() {
+        pruneSamples();
+        drawChart(rpmChart, 'rpm', 'rpm', '#d7ff70');
+        drawChart(mapChart, 'map', 'kPa', '#8be0bd');
+      }
+
+      function addMonitorSample(result) {
+        pruneSamples(result.timestamp);
+        const writeIndex = (sampleStart + sampleCount) % MAX_SAMPLE_COUNT;
+        if (sampleCount < MAX_SAMPLE_COUNT) {
+          sampleCount += 1;
+        } else {
+          sampleStart = (sampleStart + 1) % MAX_SAMPLE_COUNT;
+        }
+        samples[writeIndex] = result;
+        const timestamp = new Date(result.timestamp).toLocaleTimeString('pt-BR', { hour12: false });
+        if (result.parameter === 'rpm') {
+          liveRpm.textContent = `${result.value.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} rpm`;
+          liveRpmTime.textContent = `Amostra ${timestamp}`;
+        } else {
+          liveMap.textContent = `${result.value} kPa`;
+          liveMapTime.textContent = `Amostra ${timestamp}`;
+        }
+        renderMonitorCharts();
+      }
+
+      function waitForNextCycle(delay, runId) {
+        if (delay <= 0 || !isMonitoring || runId !== monitoringRun) return Promise.resolve();
+        return new Promise((resolve) => {
+          monitorWaitResolve = resolve;
+          monitorTimer = setTimeout(() => {
+            monitorTimer = null;
+            monitorWaitResolve = null;
+            resolve();
+          }, delay);
+        });
+      }
+
+      function stopMonitoring(reason = 'Monitoramento parado manualmente.', cancelPending = true) {
+        if (!isMonitoring) return;
+        isMonitoring = false;
+        monitoringRun += 1;
+        if (monitorTimer) {
+          clearTimeout(monitorTimer);
+          monitorTimer = null;
+        }
+        if (monitorWaitResolve) {
+          const resolveWait = monitorWaitResolve;
+          monitorWaitResolve = null;
+          resolveWait();
+        }
+        if (cancelPending && pendingTransaction && isSending) cancelPendingTransaction(reason);
+        monitorStatus.textContent = `${reason} ${sampleCount} amostra(s) mantida(s) em memória.`;
+        updateSerialControls();
+      }
+
+      async function monitorLoop(runId) {
+        while (isMonitoring && runId === monitoringRun) {
+          const cycleStarted = Date.now();
+          for (const parameter of ['rpm', 'map']) {
+            if (!isMonitoring || runId !== monitoringRun) return;
+            const result = await runFixedCommand(parameter, { monitoring: true });
+            if (result && typeof result === 'object') addMonitorSample(result);
+            if (!isMonitoring || runId !== monitoringRun) return;
+            if (!result || typeof result !== 'object') {
+              stopMonitoring(`Monitoramento interrompido: falha na consulta ${parameter.toUpperCase()}.`, false);
+              return;
+            }
+          }
+
+          const elapsed = Date.now() - cycleStarted;
+          const delay = Math.max(0, MONITOR_INTERVAL_MS - elapsed);
+          monitorStatus.textContent = `RPM e MAP atualizados · ${sampleCount} amostra(s) no buffer · próximo ciclo em ${Math.ceil(delay / 100) / 10} s.`;
+          await waitForNextCycle(delay, runId);
+        }
+      }
+
+      function startMonitoring() {
+        if (isMonitoring) return;
+        if (!selectedDevice?.gatt?.connected || !notificationsStarted || !obdInitialized) {
+          showError('Monitoramento indisponível', new Error('Conecte-se, ative notificações e conclua ATZ → ATE0 → ATSP0 antes de iniciar.'));
+          return;
+        }
+        if (pendingTransaction || isSending || isChangingNotifications || isBusy) {
+          showError('Transação em andamento', new Error('Aguarde a transação atual antes de iniciar o monitoramento.'));
+          return;
+        }
+
+        isMonitoring = true;
+        const runId = ++monitoringRun;
+        monitorStatus.textContent = `Monitoramento ativo · RPM e MAP sequenciais · intervalo alvo ${MONITOR_INTERVAL_MS / 1000} s.`;
+        updateSerialControls();
+        void monitorLoop(runId);
       }
 
       async function enableNotifications() {
@@ -865,6 +1147,7 @@
       }
 
       function handleDisconnected() {
+        if (isMonitoring) stopMonitoring('Monitoramento interrompido: desconexão BLE.', true);
         setState('Desconectado inesperadamente', 'error');
         setBusy(false);
         if (selectedDevice) {
@@ -1000,6 +1283,7 @@
           showError('Operação serial em andamento', new Error('Aguarde a escrita ou a alteração de notificações terminar antes de desconectar.'));
           return;
         }
+        if (isMonitoring) stopMonitoring('Monitoramento parado antes da desconexão.', true);
         if (pendingTransaction) cancelPendingTransaction('Transação cancelada porque o usuário desconectou o adaptador.');
         if (!selectedDevice?.gatt?.connected) {
           setState('Desconectado');
@@ -1040,12 +1324,20 @@
       initializeObdButton.addEventListener('click', () => {
         if (!isBusy && !isSending && !isChangingNotifications && !isInitializing) void initializeObd();
       });
+      startMonitorButton.addEventListener('click', () => {
+        if (!isMonitoring && !isBusy && !isSending && !isChangingNotifications) startMonitoring();
+      });
+      stopMonitorButton.addEventListener('click', () => {
+        stopMonitoring('Monitoramento parado manualmente.', true);
+      });
       readRpmButton.addEventListener('click', () => {
         if (!isBusy && !isSending && !isChangingNotifications) void runFixedCommand('rpm');
       });
       readMapButton.addEventListener('click', () => {
         if (!isBusy && !isSending && !isChangingNotifications) void runFixedCommand('map');
       });
+      window.addEventListener('resize', renderMonitorCharts);
+      renderMonitorCharts();
     </script>
   </body>
 </html>
