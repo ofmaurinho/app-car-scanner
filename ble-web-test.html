@@ -272,6 +272,7 @@
           <button class="secondary" id="stop-monitor-button" type="button" disabled>Parar monitoramento</button>
         </div>
         <p class="monitor-status" id="pid-inventory-status" aria-live="polite">Inventário de PIDs ainda não consultado. BARO só será lido após suporte declarado pela ECU.</p>
+        <pre class="data-output" id="pid-inventory-diagnostics">Nenhuma identificação executada.</pre>
         <div class="monitor-values" aria-live="polite">
           <article class="monitor-value-card">
             <div class="monitor-value-label">RPM</div>
@@ -434,6 +435,7 @@
       const liveBaroTime = document.getElementById('live-baro-time');
       const liveRelativePressure = document.getElementById('live-relative-pressure');
       const pidInventoryStatus = document.getElementById('pid-inventory-status');
+      const pidInventoryDiagnostics = document.getElementById('pid-inventory-diagnostics');
       const additionalLiveElements = {
         'accelerator-pedal-49': [document.getElementById('live-accelerator-pedal-49'), document.getElementById('live-accelerator-pedal-49-time')],
         'accelerator-pedal-4a': [document.getElementById('live-accelerator-pedal-4a'), document.getElementById('live-accelerator-pedal-4a-time')],
@@ -977,6 +979,7 @@
         obdInitialized = false;
         pidInventory = { status: 'not-run', ranges: {}, supported: [] };
         pidInventoryStatus.textContent = 'Inventário de PIDs ainda não consultado. BARO só será lido após suporte declarado pela ECU.';
+        pidInventoryDiagnostics.textContent = 'Nenhuma identificação executada.';
         liveBaro.textContent = '--';
         liveBaroTime.textContent = 'Identifique os PIDs suportados';
         liveRelativePressure.textContent = '--';
@@ -1275,16 +1278,21 @@
         if (isMonitoring || isSending || isInitializing || pendingTransaction) return;
         isInitializing = true;
         updateSerialControls();
-        pidInventory = { status: 'running', ranges: {}, supported: [] };
+        pidInventory = { status: 'running', ranges: {}, supported: [], diagnostics: [] };
         pidInventoryStatus.textContent = 'Consultando bitmaps OBD-II pela FFF1, em sequência; cada bloco aguarda o prompt > antes do próximo.';
+        pidInventoryDiagnostics.textContent = 'Aguardando a resposta do bloco 0100...';
         let base = 0;
         try {
           for (let rangeIndex = 0; rangeIndex < 4; rangeIndex += 1) {
             const basePid = base.toString(16).padStart(2, '0').toUpperCase();
             let result = null;
+            let attemptsUsed = 0;
+            const blockStartedAt = Date.now();
             for (let attempt = 1; attempt <= 2; attempt += 1) {
+              attemptsUsed = attempt;
               result = await runFixedCommand(`pid-${basePid}`, { optional: true, identification: true });
               if (result && typeof result === 'object' && result.ok !== false) break;
+              if (result?.kind === 'fatal') break;
               if (attempt < 2 && result?.kind !== 'fatal') {
                 pidInventoryStatus.textContent = `Bloco 01${basePid}: ${result?.kind === 'no-data' ? 'NO DATA' : 'resposta inválida'}; repetindo em ${MONITOR_RETRY_DELAY_MS} ms.`;
                 await new Promise((resolve) => setTimeout(resolve, MONITOR_RETRY_DELAY_MS));
@@ -1305,11 +1313,26 @@
                 error: result?.error?.message || 'Bitmap indisponível',
                 response: result?.response || '',
               };
+              const failedDiagnostic = {
+                command: `01${basePid}`,
+                status,
+                attempts: attemptsUsed,
+                durationMs: Date.now() - blockStartedAt,
+                rawResponse: result?.diagnostic?.rawResponse || result?.response || '',
+                interpreted: result?.diagnostic?.interpreted || '',
+                bitmapBytes: result?.diagnostic?.bitmapBytes || [],
+                reason: result?.error?.message || 'Bitmap indisponível',
+              };
+              pidInventory.diagnostics.push(failedDiagnostic);
+              renderPidInventoryDiagnostics(pidInventory.diagnostics);
               break;
             }
             const bitmap = result.value;
             pidInventory.ranges[basePid] = { status: 'received', command: `01${basePid}`, bytes: bitmap.bytes, timestamp: result.timestamp, durationMs: result.durationMs };
             pidInventory.supported.push(...bitmap.supported);
+            const receivedDiagnostic = { ...result.diagnostic, command: `01${basePid}`, attempts: attemptsUsed, durationMs: Date.now() - blockStartedAt };
+            pidInventory.diagnostics.push(receivedDiagnostic);
+            renderPidInventoryDiagnostics(pidInventory.diagnostics);
             if (!bitmap.hasNextRange) break;
             base += 0x20;
           }
@@ -1345,6 +1368,20 @@
         commandResponse.textContent = response || '(resposta vazia após remover o eco do comando)';
         commandResponseHex.textContent = toHex(response) || '(sem bytes de resposta após remover o eco)';
         obdResultStatus.textContent = `Transação ${command} concluída no prompt do ELM327.`;
+      }
+
+      function renderPidInventoryDiagnostics(diagnostics) {
+        if (!diagnostics.length) {
+          pidInventoryDiagnostics.textContent = 'Nenhuma identificação executada.';
+          return;
+        }
+        pidInventoryDiagnostics.textContent = diagnostics.map((diagnostic) => [
+          `${diagnostic.command} · ${diagnostic.status} · tentativa(s): ${diagnostic.attempts} · duração: ${diagnostic.durationMs ?? '--'} ms`,
+          `Resposta bruta: ${diagnostic.rawResponse || '(vazia)'}`,
+          `Resposta OBD: ${diagnostic.interpreted || '(não interpretada)'}`,
+          `Bytes do bitmap: ${diagnostic.bitmapBytes?.join(' ') || '(não disponível)'}`,
+          `Motivo: ${diagnostic.reason || 'nenhum'}`,
+        ].join('\n')).join('\n\n');
       }
 
       async function runFixedCommand(kind, options = {}) {
@@ -1426,8 +1463,20 @@
           const interpreted = interpretObdResponse(kind, response);
           obdValue.textContent = interpreted;
           const numericValue = parseNumericObdValue(kind, response);
+          const durationMs = Date.now() - transactionStartedAt;
+          const diagnostic = {
+            command,
+            status: 'received',
+            attempts: 1,
+            durationMs,
+            rawResponse,
+            interpreted,
+            bitmapBytes: numericValue?.bytes?.map((byte) => byte.toString(16).padStart(2, '0').toUpperCase()),
+          };
           const sample = numericValue === null
             ? true
+            : kind.startsWith('pid-')
+              ? { ok: true, value: numericValue, diagnostic }
             : {
               parameter: kind,
               value: numericValue,
@@ -1435,8 +1484,9 @@
               formula: kind === 'rpm' ? '((A * 256) + B) / 4' : kind === 'map' || kind === 'baro' ? 'A' : additionalDefinition.formula,
               pid: additionalDefinition?.pid ? `01${additionalDefinition.pid}` : kind === 'rpm' ? '010C' : kind === 'map' ? '010B' : kind === 'baro' ? '0133' : undefined,
               timestamp: Date.now(),
-              durationMs: Date.now() - transactionStartedAt,
+              durationMs,
               raw: response,
+              diagnostic,
             };
           obdResultStatus.textContent = `${command} concluído · eco removido · prompt recebido`;
           sendState.textContent = `${command} + CR enviado com resposta de escrita · ${hex}`;
@@ -1490,6 +1540,16 @@
               fatal: !selectedDevice?.gatt?.connected,
               error,
               response: partialResponse,
+              diagnostic: {
+                command,
+                status: 'failed',
+                attempts: 1,
+                durationMs: Date.now() - transactionStartedAt,
+                rawResponse: transaction.raw,
+                interpreted: '',
+                bitmapBytes: [],
+                reason: error.message || String(error),
+              },
             };
           }
           if (options.monitoring) {
