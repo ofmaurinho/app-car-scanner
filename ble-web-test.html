@@ -288,6 +288,12 @@
             <p class="monitor-value-number" id="live-baro">--</p>
             <p class="monitor-value-time" id="live-baro-time">Identifique os PIDs suportados</p>
           </article>
+          <article class="monitor-value-card"><div class="monitor-value-label">PEDAL DO ACELERADOR · 0149</div><p class="monitor-value-number" id="live-accelerator-pedal-49">--</p><p class="monitor-value-time" id="live-accelerator-pedal-49-time">PID não identificado</p></article>
+          <article class="monitor-value-card"><div class="monitor-value-label">PEDAL DO ACELERADOR · 014A</div><p class="monitor-value-number" id="live-accelerator-pedal-4a">--</p><p class="monitor-value-time" id="live-accelerator-pedal-4a-time">PID não identificado</p></article>
+          <article class="monitor-value-card"><div class="monitor-value-label">BORBOLETA · 0111</div><p class="monitor-value-number" id="live-throttle">--</p><p class="monitor-value-time" id="live-throttle-time">PID não identificado</p></article>
+          <article class="monitor-value-card"><div class="monitor-value-label">CARGA DO MOTOR · 0104</div><p class="monitor-value-number" id="live-engine-load">--</p><p class="monitor-value-time" id="live-engine-load-time">PID não identificado</p></article>
+          <article class="monitor-value-card"><div class="monitor-value-label">LÍQUIDO DE ARREFECIMENTO · 0105</div><p class="monitor-value-number" id="live-coolant-temperature">--</p><p class="monitor-value-time" id="live-coolant-temperature-time">PID não identificado</p></article>
+          <article class="monitor-value-card"><div class="monitor-value-label">AR DE ADMISSÃO · 010F</div><p class="monitor-value-number" id="live-intake-temperature">--</p><p class="monitor-value-time" id="live-intake-temperature-time">PID não identificado</p></article>
           <article class="monitor-value-card">
             <div class="monitor-value-label">MAP − BARO · PRESSÃO RELATIVA</div>
             <p class="monitor-value-number" id="live-relative-pressure">--</p>
@@ -428,6 +434,14 @@
       const liveBaroTime = document.getElementById('live-baro-time');
       const liveRelativePressure = document.getElementById('live-relative-pressure');
       const pidInventoryStatus = document.getElementById('pid-inventory-status');
+      const additionalLiveElements = {
+        'accelerator-pedal-49': [document.getElementById('live-accelerator-pedal-49'), document.getElementById('live-accelerator-pedal-49-time')],
+        'accelerator-pedal-4a': [document.getElementById('live-accelerator-pedal-4a'), document.getElementById('live-accelerator-pedal-4a-time')],
+        throttle: [document.getElementById('live-throttle'), document.getElementById('live-throttle-time')],
+        'engine-load': [document.getElementById('live-engine-load'), document.getElementById('live-engine-load-time')],
+        'coolant-temperature': [document.getElementById('live-coolant-temperature'), document.getElementById('live-coolant-temperature-time')],
+        'intake-temperature': [document.getElementById('live-intake-temperature'), document.getElementById('live-intake-temperature-time')],
+      };
       const receivedText = document.getElementById('received-text');
       const receivedHex = document.getElementById('received-hex');
       const obdValue = document.getElementById('obd-value');
@@ -451,6 +465,7 @@
       let sampleCount = 0;
       let pidInventory = { status: 'not-run', ranges: {}, supported: [] };
       let nextBaroPollAt = 0;
+      let nextAdditionalPidIndex = 0;
       let activeEpcEvent = null;
       let epcEvents = [];
       let epcCaptureTimer = null;
@@ -480,6 +495,14 @@
       const EPC_DATABASE_NAME = 'up-tsi-monitor';
       const EPC_DATABASE_VERSION = 1;
       const EPC_STORE_NAME = 'epc-events';
+      const ADDITIONAL_PID_DEFINITIONS = Object.freeze([
+        { kind: 'accelerator-pedal-49', pid: '49', label: 'pedal do acelerador 0149', parameter: 'accelerator-pedal-49', unit: '%', formula: '(A * 100) / 255', decode: (a) => (a * 100) / 255 },
+        { kind: 'accelerator-pedal-4a', pid: '4A', label: 'pedal do acelerador 014A', parameter: 'accelerator-pedal-4a', unit: '%', formula: '(A * 100) / 255', decode: (a) => (a * 100) / 255 },
+        { kind: 'throttle', pid: '11', label: 'posição absoluta da borboleta 0111', parameter: 'throttle', unit: '%', formula: '(A * 100) / 255', decode: (a) => (a * 100) / 255 },
+        { kind: 'engine-load', pid: '04', label: 'carga calculada do motor 0104', parameter: 'engine-load', unit: '%', formula: '(A * 100) / 255', decode: (a) => (a * 100) / 255 },
+        { kind: 'coolant-temperature', pid: '05', label: 'temperatura do líquido de arrefecimento 0105', parameter: 'coolant-temperature', unit: '°C', formula: 'A - 40', decode: (a) => a - 40 },
+        { kind: 'intake-temperature', pid: '0F', label: 'temperatura do ar de admissão 010F', parameter: 'intake-temperature', unit: '°C', formula: 'A - 40', decode: (a) => a - 40 },
+      ]);
       samples = new Array(MAX_SAMPLE_COUNT).fill(null);
 
       function setState(label, tone = '') {
@@ -957,6 +980,10 @@
         liveBaro.textContent = '--';
         liveBaroTime.textContent = 'Identifique os PIDs suportados';
         liveRelativePressure.textContent = '--';
+        for (const [valueElement, timeElement] of Object.values(additionalLiveElements)) {
+          valueElement.textContent = '--';
+          timeElement.textContent = 'PID não identificado';
+        }
         if (isMonitoring) stopMonitoring('Monitoramento parado: conexão BLE encerrada.', true);
         cancelPendingTransaction('Conexão encerrada antes do prompt do ELM327.');
         if (fff1Characteristic && notificationHandler) {
@@ -1121,10 +1148,18 @@
         return bytes[0];
       }
 
+      function decodeAdditionalPid(response, definition) {
+        const bytes = findObdBytes(response, definition.pid, 1);
+        if (!bytes) throw new Error(`Resposta sem o padrão OBD-II 41 ${definition.pid} A esperado para ${definition.label}.`);
+        return definition.decode(bytes[0]);
+      }
+
       function interpretObdResponse(kind, response) {
         checkElmError(response);
         const tokens = response.toUpperCase().split(/[\s\r\n]+/).filter(Boolean);
         if (kind === 'baro') return `${decodeBaro(response)} kPa`;
+        const additionalDefinition = ADDITIONAL_PID_DEFINITIONS.find((definition) => definition.kind === kind);
+        if (additionalDefinition) return `${decodeAdditionalPid(response, additionalDefinition)} ${additionalDefinition.unit}`;
         if (kind.startsWith('pid-')) {
           const bitmap = decodePidBitmap(response, kind.slice(4).toUpperCase());
           return `Bitmap 41 ${bitmap.basePid}: ${bitmap.bytes.map((byte) => byte.toString(16).padStart(2, '0').toUpperCase()).join(' ')}.`;
@@ -1168,6 +1203,8 @@
           return bytes[0];
         }
         if (kind === 'baro') return decodeBaro(response);
+        const additionalDefinition = ADDITIONAL_PID_DEFINITIONS.find((definition) => definition.kind === kind);
+        if (additionalDefinition) return decodeAdditionalPid(response, additionalDefinition);
         if (kind.startsWith('pid-')) return decodePidBitmap(response, kind.slice(4).toUpperCase());
         return null;
       }
@@ -1205,7 +1242,10 @@
         } else {
           liveBaroTime.textContent = 'PID 0133 suportado; aguardando amostra';
         }
-        pidInventoryStatus.textContent = `Inventário ${pidInventory.status}: ${Object.keys(pidInventory.ranges).map((pid) => `01${pid} ${pidInventory.ranges[pid].status}`).join(' · ')}. ${baroSupported ? 'BARO (0133) declarado suportado.' : 'BARO (0133) não será consultado.'}`;
+        const additionalSupport = ADDITIONAL_PID_DEFINITIONS
+          .map((definition) => pidInventory.supported.includes(Number.parseInt(definition.pid, 16)) ? `01${definition.pid} suportado` : `01${definition.pid} não declarado`)
+          .join(' · ');
+        pidInventoryStatus.textContent = `Inventário ${pidInventory.status}: ${Object.keys(pidInventory.ranges).map((pid) => `01${pid} ${pidInventory.ranges[pid].status}`).join(' · ')}. ${baroSupported ? 'BARO (0133) declarado suportado.' : 'BARO (0133) não será consultado.'} ${additionalSupport}`;
         isInitializing = false;
         updateSerialControls();
         return pidInventory;
@@ -1218,7 +1258,8 @@
       }
 
       async function runFixedCommand(kind, options = {}) {
-        const commandByKind = Object.freeze({ atz: 'ATZ', ate0: 'ATE0', atsp0: 'ATSP0', rpm: '010C', map: '010B', baro: '0133' });
+        const additionalDefinition = ADDITIONAL_PID_DEFINITIONS.find((definition) => definition.kind === kind);
+        const commandByKind = Object.freeze({ atz: 'ATZ', ate0: 'ATE0', atsp0: 'ATSP0', rpm: '010C', map: '010B', baro: '0133', ...Object.fromEntries(ADDITIONAL_PID_DEFINITIONS.map((definition) => [definition.kind, `01${definition.pid}`])) });
         const command = commandByKind[kind] || (kind.startsWith('pid-') ? `01${kind.slice(4).toUpperCase()}` : null);
         if (!command) return false;
         if (isMonitoring && !options.monitoring) {
@@ -1257,6 +1298,8 @@
             ? 'Lendo MAP…'
             : kind === 'baro'
               ? 'Lendo BARO…'
+              : additionalDefinition
+                ? `Lendo ${additionalDefinition.label}…`
               : kind.startsWith('pid-')
                 ? `Consultando bitmap 01${kind.slice(4).toUpperCase()}…`
             : kind === 'atz'
@@ -1298,8 +1341,9 @@
             : {
               parameter: kind,
               value: numericValue,
-              unit: kind === 'rpm' ? 'rpm' : 'kPa',
-              formula: kind === 'rpm' ? '((A * 256) + B) / 4' : 'A',
+              unit: kind === 'rpm' ? 'rpm' : kind === 'map' || kind === 'baro' ? 'kPa' : additionalDefinition.unit,
+              formula: kind === 'rpm' ? '((A * 256) + B) / 4' : kind === 'map' || kind === 'baro' ? 'A' : additionalDefinition.formula,
+              pid: additionalDefinition?.pid ? `01${additionalDefinition.pid}` : kind === 'rpm' ? '010C' : kind === 'map' ? '010B' : kind === 'baro' ? '0133' : undefined,
               timestamp: Date.now(),
               durationMs: Date.now() - transactionStartedAt,
               raw: response,
@@ -1598,6 +1642,10 @@
         } else if (result.parameter === 'baro') {
           liveBaro.textContent = `${result.value} kPa`;
           liveBaroTime.textContent = `Amostra ${timestamp} · ${result.durationMs} ms`;
+        } else if (additionalLiveElements[result.parameter]) {
+          const [valueElement, timeElement] = additionalLiveElements[result.parameter];
+          valueElement.textContent = `${result.value.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} ${result.unit}`;
+          timeElement.textContent = `Amostra ${timestamp} · ${result.durationMs} ms`;
         }
         if (result.parameter === 'rpm' || result.parameter === 'map') {
           consecutiveFailures[result.parameter] = 0;
@@ -1756,6 +1804,14 @@
             if (!isMonitoring || runId !== monitoringRun || baroResult.fatal || baroResult.cancelled) return;
           }
 
+          const supportedAdditionalPids = ADDITIONAL_PID_DEFINITIONS.filter((definition) => pidInventory.supported.includes(Number.parseInt(definition.pid, 16)));
+          if (supportedAdditionalPids.length > 0) {
+            const definition = supportedAdditionalPids[nextAdditionalPidIndex % supportedAdditionalPids.length];
+            nextAdditionalPidIndex = (nextAdditionalPidIndex + 1) % supportedAdditionalPids.length;
+            const additionalResult = await runOptionalMonitorParameter(definition.kind, runId);
+            if (!isMonitoring || runId !== monitoringRun || additionalResult.fatal || additionalResult.cancelled) return;
+          }
+
           const elapsed = Date.now() - cycleStarted;
           const delay = Math.max(0, MONITOR_INTERVAL_MS - elapsed);
           monitorStatus.textContent = `RPM e MAP atualizados · ${sampleCount} amostra(s) no buffer · próximo ciclo em ${Math.ceil(delay / 100) / 10} s.`;
@@ -1776,6 +1832,7 @@
 
         isMonitoring = true;
         nextBaroPollAt = Date.now() + BARO_INTERVAL_MS;
+        nextAdditionalPidIndex = 0;
         const runId = ++monitoringRun;
         monitorStatus.textContent = `Monitoramento ativo · RPM e MAP sequenciais · intervalo alvo ${MONITOR_INTERVAL_MS / 1000} s.`;
         updateSerialControls();
