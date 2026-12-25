@@ -158,6 +158,10 @@
       .epc-actions button { flex: 1 1 150px; min-height: 44px; }
       .epc-status { margin: 8px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
       .epc-records { margin-top: 10px; color: var(--muted); font-size: 11px; line-height: 1.5; white-space: pre-wrap; }
+      .export-fallback { margin-top: 12px; padding: 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-raised); }
+      .export-fallback textarea { width: 100%; min-height: 220px; resize: vertical; border: 1px solid var(--line); border-radius: 6px; padding: 9px; background: var(--bg); color: var(--text); font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .export-fallback-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
+      .export-fallback-actions button { flex: 1 1 130px; min-height: 42px; }
       .hidden { display: none !important; }
       .footer { margin-top: 22px; color: var(--muted); text-align: center; font-size: 10px; line-height: 1.55; }
 
@@ -257,15 +261,17 @@
           <button class="command-button" id="ate0-button" type="button" disabled>Executar ATE0</button>
           <button class="read-button" id="read-rpm-button" type="button" disabled>Ler RPM</button>
           <button class="read-button" id="read-map-button" type="button" disabled>Ler MAP</button>
+          <button class="read-button" id="identify-pids-button" type="button" disabled>Identificar PIDs</button>
         </div>
         <div class="section-heading">
           <h2>Monitoramento</h2>
-          <span class="count">2 PID · 1 Hz alvo</span>
+          <span class="count">RPM/MAP · 1 s alvo</span>
         </div>
         <div class="actions serial-actions command-actions">
           <button class="primary" id="start-monitor-button" type="button" disabled>Iniciar monitoramento</button>
           <button class="secondary" id="stop-monitor-button" type="button" disabled>Parar monitoramento</button>
         </div>
+        <p class="monitor-status" id="pid-inventory-status" aria-live="polite">Inventário de PIDs ainda não consultado. BARO só será lido após suporte declarado pela ECU.</p>
         <div class="monitor-values" aria-live="polite">
           <article class="monitor-value-card">
             <div class="monitor-value-label">RPM</div>
@@ -276,6 +282,16 @@
             <div class="monitor-value-label">MAP</div>
             <p class="monitor-value-number" id="live-map">--</p>
             <p class="monitor-value-time" id="live-map-time">Aguardando amostra</p>
+          </article>
+          <article class="monitor-value-card">
+            <div class="monitor-value-label">BARO</div>
+            <p class="monitor-value-number" id="live-baro">--</p>
+            <p class="monitor-value-time" id="live-baro-time">Identifique os PIDs suportados</p>
+          </article>
+          <article class="monitor-value-card">
+            <div class="monitor-value-label">MAP − BARO · PRESSÃO RELATIVA</div>
+            <p class="monitor-value-number" id="live-relative-pressure">--</p>
+            <p class="monitor-value-time">MAP é pressão absoluta; esta diferença não é necessariamente a pressão de turbo solicitada pela ECU.</p>
           </article>
         </div>
         <div class="monitor-failures" aria-live="polite">
@@ -307,6 +323,15 @@
             <button class="secondary" id="export-epc-button" type="button">Exportar registros JSON</button>
           </div>
           <div class="epc-records" id="epc-records">Nenhum registro local.</div>
+          <article class="export-fallback hidden" id="export-fallback" aria-live="polite">
+            <h3 class="init-heading">JSON PARA COPIAR OU COMPARTILHAR</h3>
+            <textarea id="export-json-output" readonly aria-label="Registros EPC exportados em JSON"></textarea>
+            <div class="export-fallback-actions">
+              <button class="secondary" id="copy-export-button" type="button">Copiar JSON</button>
+              <button class="secondary" id="share-export-button" type="button">Compartilhar</button>
+              <button class="secondary" id="close-export-button" type="button">Fechar</button>
+            </div>
+          </article>
         </article>
         <article class="result-card" aria-live="polite">
           <h3 class="data-title">RESULTADO INTERPRETADO</h3>
@@ -384,6 +409,11 @@
       const mapLastFailure = document.getElementById('map-last-failure');
       const registerEpcButton = document.getElementById('register-epc-button');
       const exportEpcButton = document.getElementById('export-epc-button');
+      const exportFallback = document.getElementById('export-fallback');
+      const exportJsonOutput = document.getElementById('export-json-output');
+      const copyExportButton = document.getElementById('copy-export-button');
+      const shareExportButton = document.getElementById('share-export-button');
+      const closeExportButton = document.getElementById('close-export-button');
       const epcStatus = document.getElementById('epc-status');
       const epcRecords = document.getElementById('epc-records');
       const initState = document.getElementById('init-state');
@@ -393,6 +423,11 @@
       const ate0Button = document.getElementById('ate0-button');
       const readRpmButton = document.getElementById('read-rpm-button');
       const readMapButton = document.getElementById('read-map-button');
+      const identifyPidsButton = document.getElementById('identify-pids-button');
+      const liveBaro = document.getElementById('live-baro');
+      const liveBaroTime = document.getElementById('live-baro-time');
+      const liveRelativePressure = document.getElementById('live-relative-pressure');
+      const pidInventoryStatus = document.getElementById('pid-inventory-status');
       const receivedText = document.getElementById('received-text');
       const receivedHex = document.getElementById('received-hex');
       const obdValue = document.getElementById('obd-value');
@@ -414,6 +449,8 @@
       let samples = [];
       let sampleStart = 0;
       let sampleCount = 0;
+      let pidInventory = { status: 'not-run', ranges: {}, supported: [] };
+      let nextBaroPollAt = 0;
       let activeEpcEvent = null;
       let epcEvents = [];
       let epcCaptureTimer = null;
@@ -434,10 +471,11 @@
       const ELM_RESET_TIMEOUT_MS = 15_000;
       const ELM_CARRIAGE_RETURN = String.fromCharCode(13);
       const MONITOR_INTERVAL_MS = 1_000;
+      const BARO_INTERVAL_MS = 10_000;
       const MONITOR_RETRY_DELAY_MS = 300;
       const MAX_CONSECUTIVE_PID_FAILURES = 3;
       const SAMPLE_RETENTION_MS = 120_000;
-      const MAX_SAMPLE_COUNT = 240;
+      const MAX_SAMPLE_COUNT = 480;
       const EPC_CAPTURE_DURATION_MS = 120_000;
       const EPC_DATABASE_NAME = 'up-tsi-monitor';
       const EPC_DATABASE_VERSION = 1;
@@ -479,6 +517,7 @@
         readRpmButton.disabled = commandDisabled || !obdInitialized || isMonitoring;
         readMapButton.disabled = commandDisabled || !obdInitialized || isMonitoring;
         startMonitorButton.disabled = !monitorReady || commandDisabled || isMonitoring;
+        identifyPidsButton.disabled = !monitorReady || commandDisabled || isMonitoring;
         stopMonitorButton.disabled = !isMonitoring;
         registerEpcButton.disabled = !isMonitoring || Boolean(activeEpcEvent) || !epcStorageReady;
         registerEpcButton.textContent = activeEpcEvent ? 'EPC EM CAPTURA' : 'REGISTRAR EPC';
@@ -683,6 +722,14 @@
           id: createEpcEventId(clickedAt),
           source: 'manual-click',
           manual: true,
+          pidInventory: {
+            status: pidInventory.status,
+            supported: [...pidInventory.supported],
+            ranges: Object.fromEntries(Object.entries(pidInventory.ranges).map(([pid, range]) => [pid, {
+              ...range,
+              bytes: range.bytes ? [...range.bytes] : undefined,
+            }])),
+          },
           clickedAt,
           clickedAtIso: new Date(clickedAt).toISOString(),
           status: 'capturing',
@@ -699,26 +746,140 @@
         updateSerialControls();
       }
 
-      function exportEpcEvents() {
-        const events = [...epcEvents, ...(activeEpcEvent ? [activeEpcEvent] : [])]
-          .map((event) => cloneEpcEvent({
+      function getExportEvents(storedEvents) {
+        const mergedEvents = new Map();
+        for (const event of storedEvents) mergedEvents.set(event.id, cloneEpcEvent(event));
+        for (const event of epcEvents) mergedEvents.set(event.id, cloneEpcEvent(event));
+        if (activeEpcEvent) mergedEvents.set(activeEpcEvent.id, cloneEpcEvent(activeEpcEvent));
+        return Array.from(mergedEvents.values())
+          .map((event) => ({
             ...event,
             preSamples: sortEpcSamples(event.preSamples),
             postSamples: sortEpcSamples(event.postSamples),
+            failures: Array.isArray(event.failures) ? event.failures.map((failure) => ({ ...failure })) : [],
           }))
           .sort((left, right) => right.clickedAt - left.clickedAt);
-        const payload = JSON.stringify({
-          exportedAt: new Date().toISOString(),
-          source: 'Up TSI Monitor · registros manuais EPC',
-          events,
-        }, null, 2);
-        const blob = new Blob([payload], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `up-tsi-epc-events-${new Date().toISOString().replaceAll(':', '-')}.json`;
-        link.click();
-        URL.revokeObjectURL(url);
+      }
+
+      function readEpcEventsForExport() {
+        return openEpcDatabase().then((database) => new Promise((resolve, reject) => {
+          const transaction = database.transaction(EPC_STORE_NAME, 'readonly');
+          const request = transaction.objectStore(EPC_STORE_NAME).getAll();
+          request.onsuccess = () => resolve(Array.isArray(request.result) ? request.result : []);
+          request.onerror = () => reject(request.error || new Error('Não foi possível ler os registros EPC para exportação.'));
+          transaction.onerror = () => reject(transaction.error || new Error('Não foi possível ler os registros EPC para exportação.'));
+        }));
+      }
+
+      function showExportFallback(payload, filename) {
+        exportJsonOutput.value = payload;
+        exportFallback.classList.remove('hidden');
+        exportJsonOutput.focus();
+        epcStatus.textContent = `JSON preparado em ${filename}. Copie ou use Compartilhar para recuperar os registros.`;
+      }
+
+      async function copyExportJson() {
+        const payload = exportJsonOutput.value;
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(payload);
+          } else {
+            exportJsonOutput.focus();
+            exportJsonOutput.select();
+            if (!document.execCommand?.('copy')) throw new Error('A cópia automática não é suportada neste navegador.');
+          }
+          epcStatus.textContent = 'JSON copiado para a área de transferência.';
+        } catch (error) {
+          epcStatus.textContent = `Não foi possível copiar automaticamente: ${error.message || String(error)}. Selecione o texto e copie manualmente.`;
+        }
+      }
+
+      async function shareExportJson() {
+        const payload = exportJsonOutput.value;
+        if (!navigator.share) {
+          epcStatus.textContent = 'Compartilhamento não é suportado neste navegador. Use Copiar JSON.';
+          return;
+        }
+        try {
+          const filename = `up-tsi-epc-events-${new Date().toISOString().replaceAll(':', '-')}.json`;
+          const file = typeof File === 'function'
+            ? new File([payload], filename, { type: 'application/json' })
+            : null;
+          const shareData = file && (!navigator.canShare || navigator.canShare({ files: [file] }))
+            ? { title: 'Up TSI Monitor · registros EPC', files: [file] }
+            : { title: 'Up TSI Monitor · registros EPC', text: payload };
+          await navigator.share(shareData);
+          epcStatus.textContent = 'JSON compartilhado com sucesso.';
+        } catch (error) {
+          if (error?.name === 'AbortError') {
+            epcStatus.textContent = 'Compartilhamento cancelado. Os registros permanecem preservados.';
+            return;
+          }
+          epcStatus.textContent = `Não foi possível compartilhar o JSON: ${error.message || String(error)}.`;
+        }
+      }
+
+      async function exportEpcEvents() {
+        const previousLabel = epcStatus.textContent;
+        epcStatus.textContent = 'Lendo registros EPC armazenados...';
+        try {
+          const storedEvents = await readEpcEventsForExport();
+          const events = getExportEvents(storedEvents);
+          const exportedAt = new Date().toISOString();
+          const filename = `up-tsi-epc-events-${exportedAt.replaceAll(':', '-')}.json`;
+          const payload = JSON.stringify({
+            exportedAt,
+            source: 'Up TSI Monitor · registros manuais EPC',
+            eventCount: events.length,
+            events,
+          }, null, 2);
+          if (!payload || !JSON.parse(payload)) throw new Error('O JSON exportado é inválido.');
+
+          const isIosLike = /iPad|iPhone|iPod|Bluefy/i.test(navigator.userAgent || '');
+          if (isIosLike && navigator.share) {
+            exportJsonOutput.value = payload;
+            await shareExportJson();
+            if (epcStatus.textContent.includes('não foi possível') || epcStatus.textContent.includes('cancelado')) {
+              showExportFallback(payload, filename);
+            }
+            return;
+          }
+          if (isIosLike) {
+            showExportFallback(payload, filename);
+            return;
+          }
+
+          if (typeof Blob !== 'function' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+            showExportFallback(payload, filename);
+            return;
+          }
+          const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = filename;
+          link.rel = 'noopener';
+          document.body?.append(link);
+          link.click();
+          link.remove?.();
+          setTimeout(() => URL.revokeObjectURL(url), 1_000);
+          epcStatus.textContent = `${events.length} registro(s) exportado(s) em ${filename}.`;
+        } catch (error) {
+          epcStatus.textContent = `${previousLabel} Falha na exportação: ${error.message || String(error)}.`;
+          if (epcEvents.length || activeEpcEvent) {
+            try {
+              const fallbackEvents = getExportEvents([]);
+              showExportFallback(JSON.stringify({
+                exportedAt: new Date().toISOString(),
+                source: 'Up TSI Monitor · registros manuais EPC',
+                eventCount: fallbackEvents.length,
+                events: fallbackEvents,
+              }, null, 2), 'up-tsi-epc-events-fallback.json');
+            } catch {
+              epcStatus.textContent = `Falha na exportação: ${error.message || String(error)}.`;
+            }
+          }
+        }
       }
 
       function resetGatt() {
@@ -791,6 +952,11 @@
         initializationRun += 1;
         isInitializing = false;
         obdInitialized = false;
+        pidInventory = { status: 'not-run', ranges: {}, supported: [] };
+        pidInventoryStatus.textContent = 'Inventário de PIDs ainda não consultado. BARO só será lido após suporte declarado pela ECU.';
+        liveBaro.textContent = '--';
+        liveBaroTime.textContent = 'Identifique os PIDs suportados';
+        liveRelativePressure.textContent = '--';
         if (isMonitoring) stopMonitoring('Monitoramento parado: conexão BLE encerrada.', true);
         cancelPendingTransaction('Conexão encerrada antes do prompt do ELM327.');
         if (fff1Characteristic && notificationHandler) {
@@ -938,9 +1104,31 @@
         return null;
       }
 
+      function decodePidBitmap(response, basePid) {
+        const bytes = findObdBytes(response, basePid, 4);
+        if (!bytes) throw new Error(`Response without four-byte PID bitmap for 41 ${basePid}.`);
+        const supported = [];
+        for (let offset = 0; offset < 32; offset += 1) {
+          const bit = 7 - (offset % 8);
+          if (bytes[Math.floor(offset / 8)] & (1 << bit)) supported.push(Number.parseInt(basePid, 16) + offset + 1);
+        }
+        return { basePid, bytes, supported, hasNextRange: supported.includes(Number.parseInt(basePid, 16) + 32) };
+      }
+
+      function decodeBaro(response) {
+        const bytes = findObdBytes(response, '33', 1);
+        if (!bytes) throw new Error('Resposta sem dados OBD-II 41 33 A para BARO.');
+        return bytes[0];
+      }
+
       function interpretObdResponse(kind, response) {
         checkElmError(response);
         const tokens = response.toUpperCase().split(/[\s\r\n]+/).filter(Boolean);
+        if (kind === 'baro') return `${decodeBaro(response)} kPa`;
+        if (kind.startsWith('pid-')) {
+          const bitmap = decodePidBitmap(response, kind.slice(4).toUpperCase());
+          return `Bitmap 41 ${bitmap.basePid}: ${bitmap.bytes.map((byte) => byte.toString(16).padStart(2, '0').toUpperCase()).join(' ')}.`;
+        }
         if (kind === 'atz') {
           if (response.trim().length === 0) throw new Error('ATZ terminou sem banner do adaptador nem resposta antes do prompt.');
           const banner = response.trim().replace(/[\r\n]+/g, ' ');
@@ -979,7 +1167,48 @@
           if (!bytes) throw new Error('Resposta sem o padrão OBD-II 41 0B A esperado para MAP.');
           return bytes[0];
         }
+        if (kind === 'baro') return decodeBaro(response);
+        if (kind.startsWith('pid-')) return decodePidBitmap(response, kind.slice(4).toUpperCase());
         return null;
+      }
+
+      async function identifySupportedPids() {
+        if (isMonitoring || isSending || isInitializing || pendingTransaction) return;
+        isInitializing = true;
+        updateSerialControls();
+        pidInventory = { status: 'running', ranges: {}, supported: [] };
+        pidInventoryStatus.textContent = 'Consultando bitmaps OBD-II sequencialmente; cada faixa seguinte só será solicitada se a anterior a anunciar.';
+        let base = 0;
+        for (let rangeIndex = 0; rangeIndex < 4; rangeIndex += 1) {
+          const basePid = base.toString(16).padStart(2, '0').toUpperCase();
+          const result = await runFixedCommand(`pid-${basePid}`, { optional: true, identification: true });
+          if (!result || typeof result !== 'object' || result.ok === false) {
+            pidInventory.ranges[basePid] = {
+              status: result?.kind === 'no-data' ? 'no-data' : 'unavailable',
+              timestamp: Date.now(),
+              error: result?.error?.message || 'Bitmap indisponível',
+            };
+            break;
+          }
+          const bitmap = result.value;
+          pidInventory.ranges[basePid] = { status: 'received', bytes: bitmap.bytes, timestamp: result.timestamp, durationMs: result.durationMs };
+          pidInventory.supported.push(...bitmap.supported);
+          if (!bitmap.hasNextRange) break;
+          base += 0x20;
+        }
+        pidInventory.status = Object.values(pidInventory.ranges).some((range) => range.status !== 'received') ? 'partial' : 'complete';
+        const baroSupported = pidInventory.supported.includes(0x33);
+        if (!baroSupported) {
+          liveBaro.textContent = '--';
+          liveBaroTime.textContent = pidInventory.status === 'complete' ? 'PID 0133 não declarado como suportado' : 'Suporte ao PID 0133 desconhecido';
+          liveRelativePressure.textContent = '--';
+        } else {
+          liveBaroTime.textContent = 'PID 0133 suportado; aguardando amostra';
+        }
+        pidInventoryStatus.textContent = `Inventário ${pidInventory.status}: ${Object.keys(pidInventory.ranges).map((pid) => `01${pid} ${pidInventory.ranges[pid].status}`).join(' · ')}. ${baroSupported ? 'BARO (0133) declarado suportado.' : 'BARO (0133) não será consultado.'}`;
+        isInitializing = false;
+        updateSerialControls();
+        return pidInventory;
       }
 
       function renderCommandResponse(command, response) {
@@ -989,14 +1218,14 @@
       }
 
       async function runFixedCommand(kind, options = {}) {
-        const commandByKind = Object.freeze({ atz: 'ATZ', ate0: 'ATE0', atsp0: 'ATSP0', rpm: '010C', map: '010B' });
-        const command = commandByKind[kind];
+        const commandByKind = Object.freeze({ atz: 'ATZ', ate0: 'ATE0', atsp0: 'ATSP0', rpm: '010C', map: '010B', baro: '0133' });
+        const command = commandByKind[kind] || (kind.startsWith('pid-') ? `01${kind.slice(4).toUpperCase()}` : null);
         if (!command) return false;
         if (isMonitoring && !options.monitoring) {
           showError('Monitoramento ativo', new Error('Pare o monitoramento antes de executar uma leitura individual.'));
           return false;
         }
-        if (isInitializing && !options.initialization) {
+        if (isInitializing && !options.initialization && !options.identification) {
           showError('Inicialização em andamento', new Error('Aguarde ATZ, ATE0 e ATSP0 terminarem antes de iniciar outra operação.'));
           return false;
         }
@@ -1008,12 +1237,13 @@
           showError('Conexão serial não pronta', new Error('Conecte-se ao adaptador e mantenha as notificações de FFF1 ativas.'));
           return false;
         }
-        if ((kind === 'rpm' || kind === 'map') && !obdInitialized) {
+        if ((kind === 'rpm' || kind === 'map' || kind === 'baro' || kind.startsWith('pid-')) && !obdInitialized) {
           showError('OBD-II não inicializado', new Error('Execute ATZ → ATE0 → ATSP0 antes das leituras RPM/MAP.'));
           return false;
         }
 
         const transaction = createTransaction(command, kind);
+        const transactionStartedAt = Date.now();
         const responsePromise = transaction.response;
         responsePromise.catch(() => undefined);
         const bytes = new TextEncoder().encode(`${command}${ELM_CARRIAGE_RETURN}`);
@@ -1025,6 +1255,10 @@
           ? 'Lendo RPM…'
           : kind === 'map'
             ? 'Lendo MAP…'
+            : kind === 'baro'
+              ? 'Lendo BARO…'
+              : kind.startsWith('pid-')
+                ? `Consultando bitmap 01${kind.slice(4).toUpperCase()}…`
             : kind === 'atz'
               ? 'Reiniciando adaptador…'
               : kind === 'atsp0'
@@ -1061,7 +1295,15 @@
           const numericValue = parseNumericObdValue(kind, response);
           const sample = numericValue === null
             ? true
-            : { parameter: kind, value: numericValue, timestamp: Date.now(), raw: response };
+            : {
+              parameter: kind,
+              value: numericValue,
+              unit: kind === 'rpm' ? 'rpm' : 'kPa',
+              formula: kind === 'rpm' ? '((A * 256) + B) / 4' : 'A',
+              timestamp: Date.now(),
+              durationMs: Date.now() - transactionStartedAt,
+              raw: response,
+            };
           obdResultStatus.textContent = `${command} concluído · eco removido · prompt recebido`;
           sendState.textContent = `${command} + CR enviado com resposta de escrita · ${hex}`;
           if (kind === 'atz') {
@@ -1099,6 +1341,15 @@
             initProtocolResult.textContent = `ATSP0 aceito, mas a negociação falhou na primeira consulta: ${transaction.raw.match(/BUS\s+INIT\s*:\s*ERROR|BUS\s+INIT\s+ERROR|UNABLE\s+TO\s+CONNECT/i)?.[0] ?? 'erro de protocolo'}`;
             initProtocolResult.className = 'init-step-result failed';
             initState.textContent = 'Inicialização automática não confirmou o protocolo do veículo. Dados brutos preservados para diagnóstico.';
+          }
+          if (options.optional) {
+            return {
+              ok: false,
+              kind: /\bNO\s+DATA\b/i.test(transaction.raw) ? 'no-data' : 'obd-error',
+              fatal: !selectedDevice?.gatt?.connected,
+              error,
+              response: partialResponse,
+            };
           }
           if (options.monitoring) {
             const isNoData = /\bNO\s+DATA\b/i.test(transaction.raw);
@@ -1341,14 +1592,48 @@
         if (result.parameter === 'rpm') {
           liveRpm.textContent = `${result.value.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} rpm`;
           liveRpmTime.textContent = `Amostra ${timestamp}`;
-        } else {
+        } else if (result.parameter === 'map') {
           liveMap.textContent = `${result.value} kPa`;
           liveMapTime.textContent = `Amostra ${timestamp}`;
+        } else if (result.parameter === 'baro') {
+          liveBaro.textContent = `${result.value} kPa`;
+          liveBaroTime.textContent = `Amostra ${timestamp} · ${result.durationMs} ms`;
         }
-        consecutiveFailures[result.parameter] = 0;
-        updatePidFailureDisplay(result.parameter);
+        if (result.parameter === 'rpm' || result.parameter === 'map') {
+          consecutiveFailures[result.parameter] = 0;
+          updatePidFailureDisplay(result.parameter);
+        }
         appendEpcSample(result);
+        if (result.parameter === 'map' || result.parameter === 'baro') updateRelativePressure();
         renderMonitorCharts();
+      }
+
+      function latestSample(parameter) {
+        for (let index = sampleCount - 1; index >= 0; index -= 1) {
+          const sample = samples[(sampleStart + index) % MAX_SAMPLE_COUNT];
+          if (sample?.parameter === parameter) return sample;
+        }
+        return null;
+      }
+
+      function updateRelativePressure() {
+        const map = latestSample('map');
+        const baro = latestSample('baro');
+        if (!map || !baro || Date.now() - baro.timestamp > BARO_INTERVAL_MS * 3) {
+          liveRelativePressure.textContent = '--';
+          return;
+        }
+        const kPa = map.value - baro.value;
+        liveRelativePressure.textContent = `${kPa.toFixed(1)} kPa · ${(kPa / 100).toFixed(3)} bar`;
+        const relativeSample = { parameter: 'relative-pressure', value: kPa, bar: kPa / 100, timestamp: Math.max(map.timestamp, baro.timestamp), formula: 'MAP - BARO', unit: 'kPa' };
+        const previous = latestSample('relative-pressure');
+        if (!previous || previous.timestamp !== relativeSample.timestamp) {
+          const writeIndex = (sampleStart + sampleCount) % MAX_SAMPLE_COUNT;
+          if (sampleCount < MAX_SAMPLE_COUNT) sampleCount += 1;
+          else sampleStart = (sampleStart + 1) % MAX_SAMPLE_COUNT;
+          samples[writeIndex] = relativeSample;
+          appendEpcSample(relativeSample);
+        }
       }
 
       function waitForNextCycle(delay, runId) {
@@ -1436,6 +1721,25 @@
         return { ok: false, recoverable: true };
       }
 
+      async function runOptionalMonitorParameter(parameter, runId) {
+        for (let attempt = 1; attempt <= 2; attempt += 1) {
+          if (!isMonitoring || runId !== monitoringRun) return { cancelled: true };
+          const result = await runFixedCommand(parameter, { monitoring: true, optional: true });
+          if (result && typeof result === 'object' && typeof result.value === 'number') {
+            addMonitorSample(result);
+            return { ok: true };
+          }
+          if (!isMonitoring || runId !== monitoringRun) return { cancelled: true };
+          appendEpcFailure(parameter, result, attempt, 2);
+          if (!selectedDevice?.gatt?.connected || result?.fatal) return { fatal: true };
+          if (attempt === 1) {
+            monitorStatus.textContent = `BARO opcional: ${result?.kind === 'no-data' ? 'NO DATA' : 'resposta inválida'}; uma repetição em ${MONITOR_RETRY_DELAY_MS} ms.`;
+            await waitForNextCycle(MONITOR_RETRY_DELAY_MS, runId);
+          }
+        }
+        return { ok: false, recoverable: true };
+      }
+
       async function monitorLoop(runId) {
         while (isMonitoring && runId === monitoringRun) {
           const cycleStarted = Date.now();
@@ -1444,6 +1748,12 @@
             const result = await runMonitorParameter(parameter, runId);
             if (!isMonitoring || runId !== monitoringRun) return;
             if (result.fatal || result.cancelled) return;
+          }
+
+          if (pidInventory.supported.includes(0x33) && Date.now() >= nextBaroPollAt) {
+            const baroResult = await runOptionalMonitorParameter('baro', runId);
+            nextBaroPollAt = Date.now() + BARO_INTERVAL_MS;
+            if (!isMonitoring || runId !== monitoringRun || baroResult.fatal || baroResult.cancelled) return;
           }
 
           const elapsed = Date.now() - cycleStarted;
@@ -1465,6 +1775,7 @@
         }
 
         isMonitoring = true;
+        nextBaroPollAt = Date.now() + BARO_INTERVAL_MS;
         const runId = ++monitoringRun;
         monitorStatus.textContent = `Monitoramento ativo · RPM e MAP sequenciais · intervalo alvo ${MONITOR_INTERVAL_MS / 1000} s.`;
         updateSerialControls();
@@ -1702,11 +2013,17 @@
       });
       registerEpcButton.addEventListener('click', registerManualEpc);
       exportEpcButton.addEventListener('click', exportEpcEvents);
+      copyExportButton.addEventListener('click', copyExportJson);
+      shareExportButton.addEventListener('click', shareExportJson);
+      closeExportButton.addEventListener('click', () => exportFallback.classList.add('hidden'));
       readRpmButton.addEventListener('click', () => {
         if (!isBusy && !isSending && !isChangingNotifications) void runFixedCommand('rpm');
       });
       readMapButton.addEventListener('click', () => {
         if (!isBusy && !isSending && !isChangingNotifications) void runFixedCommand('map');
+      });
+      identifyPidsButton.addEventListener('click', () => {
+        if (!isBusy && !isSending && !isChangingNotifications) void identifySupportedPids();
       });
       window.addEventListener('resize', renderMonitorCharts);
       renderMonitorCharts();
