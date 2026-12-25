@@ -1142,6 +1142,26 @@
         return { basePid, bytes, supported, hasNextRange: supported.includes(Number.parseInt(basePid, 16) + 32) };
       }
 
+      function getPidInventoryRangeBase(pid) {
+        return Math.floor((pid - 1) / 0x20) * 0x20;
+      }
+
+      function getPidInventoryState(pid) {
+        const basePid = getPidInventoryRangeBase(pid).toString(16).padStart(2, '0').toUpperCase();
+        const range = pidInventory.ranges[basePid];
+        if (range?.status === 'received') return pidInventory.supported.includes(pid) ? 'confirmed' : 'not-supported';
+        if (pidInventory.status === 'complete') return 'not-supported';
+        return 'inconclusive';
+      }
+
+      function formatPidInventoryState(state) {
+        return state === 'confirmed'
+          ? 'suporte confirmado'
+          : state === 'not-supported'
+            ? 'não suportado no bitmap recebido'
+            : 'identificação inconclusiva';
+      }
+
       function decodeBaro(response) {
         const bytes = findObdBytes(response, '33', 1);
         if (!bytes) throw new Error('Resposta sem dados OBD-II 41 33 A para BARO.');
@@ -1209,7 +1229,7 @@
         return null;
       }
 
-      async function identifySupportedPids() {
+      async function identifySupportedPidsLegacy() {
         if (isMonitoring || isSending || isInitializing || pendingTransaction) return;
         isInitializing = true;
         updateSerialControls();
@@ -1249,6 +1269,76 @@
         isInitializing = false;
         updateSerialControls();
         return pidInventory;
+      }
+
+      async function identifySupportedPids() {
+        if (isMonitoring || isSending || isInitializing || pendingTransaction) return;
+        isInitializing = true;
+        updateSerialControls();
+        pidInventory = { status: 'running', ranges: {}, supported: [] };
+        pidInventoryStatus.textContent = 'Consultando bitmaps OBD-II pela FFF1, em sequência; cada bloco aguarda o prompt > antes do próximo.';
+        let base = 0;
+        try {
+          for (let rangeIndex = 0; rangeIndex < 4; rangeIndex += 1) {
+            const basePid = base.toString(16).padStart(2, '0').toUpperCase();
+            let result = null;
+            for (let attempt = 1; attempt <= 2; attempt += 1) {
+              result = await runFixedCommand(`pid-${basePid}`, { optional: true, identification: true });
+              if (result && typeof result === 'object' && result.ok !== false) break;
+              if (attempt < 2 && result?.kind !== 'fatal') {
+                pidInventoryStatus.textContent = `Bloco 01${basePid}: ${result?.kind === 'no-data' ? 'NO DATA' : 'resposta inválida'}; repetindo em ${MONITOR_RETRY_DELAY_MS} ms.`;
+                await new Promise((resolve) => setTimeout(resolve, MONITOR_RETRY_DELAY_MS));
+              }
+            }
+            if (!result || typeof result !== 'object' || result.ok === false) {
+              const status = result?.kind === 'no-data'
+                ? 'no-data'
+                : result?.kind === 'timeout'
+                  ? 'timeout'
+                  : result?.kind === 'unsupported'
+                    ? 'unsupported'
+                    : 'unavailable';
+              pidInventory.ranges[basePid] = {
+                status,
+                command: `01${basePid}`,
+                timestamp: Date.now(),
+                error: result?.error?.message || 'Bitmap indisponível',
+                response: result?.response || '',
+              };
+              break;
+            }
+            const bitmap = result.value;
+            pidInventory.ranges[basePid] = { status: 'received', command: `01${basePid}`, bytes: bitmap.bytes, timestamp: result.timestamp, durationMs: result.durationMs };
+            pidInventory.supported.push(...bitmap.supported);
+            if (!bitmap.hasNextRange) break;
+            base += 0x20;
+          }
+          pidInventory.status = Object.values(pidInventory.ranges).some((range) => range.status !== 'received') ? 'inconclusive' : 'complete';
+          const baroState = getPidInventoryState(0x33);
+          if (baroState !== 'confirmed') {
+            liveBaro.textContent = '--';
+            liveBaroTime.textContent = baroState === 'not-supported' ? 'PID 0133 não suportado no bitmap recebido' : 'Identificação do PID 0133 inconclusiva';
+            liveRelativePressure.textContent = '--';
+          } else {
+            liveBaroTime.textContent = 'PID 0133 suportado; aguardando amostra';
+          }
+          const additionalSupport = ADDITIONAL_PID_DEFINITIONS
+            .map((definition) => `01${definition.pid} ${formatPidInventoryState(getPidInventoryState(Number.parseInt(definition.pid, 16)))}`)
+            .join(' · ');
+          const rangeSummary = Object.entries(pidInventory.ranges)
+            .map(([pid, range]) => `01${pid} ${range.status}${range.bytes ? ` [${range.bytes.map((byte) => byte.toString(16).padStart(2, '0').toUpperCase()).join(' ')}]` : ''}${range.error ? ` (${range.error})` : ''}`)
+            .join(' · ');
+          const baroDescription = baroState === 'confirmed'
+            ? 'BARO (0133) declarado suportado (suporte confirmado)'
+            : baroState === 'not-supported'
+              ? 'BARO (0133) não suportado no bitmap recebido'
+              : 'BARO (0133) identificação inconclusiva';
+          pidInventoryStatus.textContent = `Inventário ${pidInventory.status}: ${rangeSummary || 'nenhum bloco recebido'}. ${baroDescription}. ${additionalSupport}`;
+          return pidInventory;
+        } finally {
+          isInitializing = false;
+          updateSerialControls();
+        }
       }
 
       function renderCommandResponse(command, response) {
@@ -1387,9 +1477,16 @@
             initState.textContent = 'Inicialização automática não confirmou o protocolo do veículo. Dados brutos preservados para diagnóstico.';
           }
           if (options.optional) {
+            const responseText = transaction.raw || partialResponse;
             return {
               ok: false,
-              kind: /\bNO\s+DATA\b/i.test(transaction.raw) ? 'no-data' : 'obd-error',
+              kind: /\bNO\s+DATA\b/i.test(responseText)
+                ? 'no-data'
+                : /\?/.test(responseText)
+                  ? 'unsupported'
+                  : error.message?.startsWith('Timeout:')
+                    ? 'timeout'
+                    : 'obd-error',
               fatal: !selectedDevice?.gatt?.connected,
               error,
               response: partialResponse,
